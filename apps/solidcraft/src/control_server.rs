@@ -1,44 +1,41 @@
 //! SolidCraft's control channel: the loopback listeners (the app's port and the agent chat's own
 //! endpoint) with their token files, served by the shared control server (`solidcraft_control`)
-//! with what SolidCraft's requests mean ([`AppProtocol`], shared with every host of the UI).
+//! with what SolidCraft's requests mean ([`SolidCraft`]).
 
 use std::net::TcpListener;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
 
-use solidcraft_control::server::{self, Hub};
+use serde_json::{Value, json};
+use solidcraft_control::server::{self, Hub, Protocol, Summary};
 use solidcraft_control::{ControlRequest, auth};
 use solidcraft_engine::MAX_LINE;
 use solidcraft_engine::control_auth::APP;
-use solidcraft_ui_egui::control_protocol::AppProtocol;
+use solidcraft_engine::control_pending;
 use solidcraft_ui_egui::control_switch;
 
-/// Wakes the app's event loop for a control request: eframe runs the app's logic pass for it at
-/// once, without waiting for the compositor's next frame (#743). The proxy arrives when the
-/// event loop starts (eframe's `event_loop_ready` hook); until then the requests ride the usual
-/// `request_repaint` repaint.
+/// Wakes the app's event loop for a control request: the window runner runs the app's logic pass
+/// for it at once, without waiting for the compositor's next frame (#743). The waker arrives when
+/// the event loop starts (eframe's `event_loop_ready` hook, or our own runner's `Waker`); until
+/// then the requests ride the usual `request_repaint` repaint.
 #[derive(Clone, Default)]
 pub struct Wake {
-    proxy: std::sync::Arc<std::sync::Mutex<Option<eframe::EventLoopProxy<eframe::UserEvent>>>>,
+    waker: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl Wake {
-    /// Keep this launch's proxy; the event loop's `event_loop_ready` hook fills it once.
-    pub fn new(proxy: std::sync::Arc<std::sync::Mutex<Option<eframe::EventLoopProxy<eframe::UserEvent>>>>) -> Self {
-        Self { proxy }
-    }
-
-    /// The event loop started; remember its proxy.
-    pub fn set(&self, proxy: eframe::EventLoopProxy<eframe::UserEvent>) {
-        *self.proxy.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proxy);
+    /// The event loop started; remember how to wake it for a logic pass.
+    pub fn set(&self, waker: impl Fn() + Send + Sync + 'static) {
+        *self.waker.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::new(waker));
     }
 
     /// Run the app's logic pass now, so a request just sent is served without waiting for a GUI
     /// frame: a window the compositor has stopped giving frames to (off-screen, another
     /// workspace) would otherwise answer each request once per second (#743).
     fn run_logic_now(&self) {
-        if let Some(proxy) = self.proxy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
-            let _ = proxy.send_event(eframe::UserEvent::RunLogicNow { viewport_id: eframe::egui::ViewportId::ROOT });
+        let waker = self.waker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(waker) = waker {
+            waker();
         }
     }
 }
@@ -47,12 +44,72 @@ impl Wake {
 /// token in each, removed when the app ends unless another launch has written the file since.
 static TOKEN_FILES: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
 
+/// What SolidCraft's requests mean to the control server: commands by their ids, batches and
+/// scripts by their steps, and which ones read, write a file or change the design.
+struct SolidCraft;
+
+impl Protocol for SolidCraft {
+    fn summary(&self, method: &str, p: &Value) -> Summary {
+        let command = match method {
+            "engine.execute" | "command" => p.get("command").and_then(Value::as_str).and_then(solidcraft_engine::find_command).map(|c| c.id),
+            _ => None,
+        };
+        let steps = match method {
+            "engine.batch" | "engine.script" => p.get("commands").and_then(Value::as_array).map(Vec::len),
+            _ => None,
+        };
+        Summary {
+            what: control_pending::describe(method, p),
+            effect: control_pending::effect(method, p),
+            command,
+            steps,
+            long: method == "engine.batch" || method == "assistant.wait",
+        }
+    }
+
+    fn document(&self) -> &'static str {
+        "design"
+    }
+
+    fn change_event(&self) -> &'static str {
+        "design.changed"
+    }
+
+    fn revision_method(&self) -> &'static str {
+        "document.revision"
+    }
+
+    fn docs(&self) -> &'static str {
+        "docs/control-protocol.md"
+    }
+
+    fn stop_on_disconnect(&self, method: &str) -> bool {
+        method == "control.joint_drive" || method == "assistant.wait"
+    }
+
+    /// A plugin package job holds `plugin.install` and `plugin.remove` for every connection.
+    fn background(&self) -> Vec<Value> {
+        solidcraft_ui_egui::plugin_install::running_jobs()
+    }
+
+    /// Advertise parameter checks, installed plugin tools and interactive desktop joint drive.
+    fn capabilities(&self) -> Value {
+        json!({
+            "param_check": solidcraft_engine::schema::ParamCheck::ALL.map(|l| l.name()),
+            "plugin_tools": true,
+            "joint_drive": true,
+            "joint_pose": true,
+            "assistant_bridge": true,
+        })
+    }
+}
+
 /// The app's control server, for both of its listeners, so `control.running` sees every request.
 fn hub(ctx: egui::Context, wake: Wake) -> Arc<Hub> {
     static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
     Arc::clone(HUB.get_or_init(|| {
         Arc::new(Hub::new(
-            AppProtocol,
+            SolidCraft,
             move || {
                 ctx.request_repaint();
                 wake.run_logic_now();
@@ -197,21 +254,25 @@ fn listen_on_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
-    /// #743: the wake's proxy arrives when the event loop starts. Clones share the launch's
-    /// holder, and a wake without a proxy yet (the loop not started) is a no-op, not an error.
+    /// #743: the wake's waker arrives when the event loop starts. Clones share the launch's
+    /// holder, and a wake without a waker yet (the loop not started) is a no-op, not an error.
     #[test]
-    fn the_wake_shares_its_proxy_holder() {
+    fn the_wake_shares_its_waker_holder() {
         let wake = Wake::default();
         wake.run_logic_now();
         let other = wake.clone();
-        assert!(std::sync::Arc::ptr_eq(&wake.proxy, &other.proxy));
-        assert!(wake.proxy.lock().unwrap().is_none());
+        assert!(std::sync::Arc::ptr_eq(&wake.waker, &other.waker));
+        let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = woken.clone();
+        other.set(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        wake.run_logic_now();
+        assert_eq!(woken.load(std::sync::atomic::Ordering::Relaxed), 1, "the clone's waker wakes the original");
     }
 
     use solidcraft_control::server::Waits;
-    use solidcraft_engine::control_pending;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::atomic::Ordering;
@@ -239,7 +300,7 @@ mod tests {
             }
         });
         let waits = Waits { short: Duration::from_millis(100), long: Duration::from_secs(60), token: Waits::default().token };
-        let hub = Arc::new(Hub::new(AppProtocol, || {}, MAX_LINE).with_waits(waits));
+        let hub = Arc::new(Hub::new(SolidCraft, || {}, MAX_LINE).with_waits(waits));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (tx, hub) = (tx.clone(), Arc::clone(&hub));
@@ -275,6 +336,8 @@ mod tests {
         // What the app's control channel does beyond the methods every version has (#9184).
         let r = watcher(json!({"id": 0, "method": "control.capabilities", "token": token}));
         assert_eq!((&r["ok"], &r["result"]["param_check"]), (&json!(true), &json!(["off", "warn", "strict"])), "{r}");
+        // The Assistant bridge's methods (#23624) are advertised, so a client need not probe them.
+        assert_eq!(r["result"]["assistant_bridge"], true, "{r}");
 
         let mut export = open();
         let path = "/private/part.step";

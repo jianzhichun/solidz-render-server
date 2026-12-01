@@ -52,7 +52,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<CrashReportList>)
         .params(
             "limit?: number (default 20). Lists this computer's crash reports, newest first: {dir, reports: [{id, kind, time, message, \
-             command, count, version, path, replayable}]}. kind: command_panic | panic | kernel_panic_recovered | unclean_exit. \
+             command, count, version, path, replayable}]}. kind: command_panic | panic | kernel_panic_recovered | unclean_exit | device_lost | device_lost_recovered (a lost graphics device replaced in the same session, with its renderer). \
              Read one with diagnostics.crash_report; reproduce it with `solidcraft-cli crashes replay <id>`",
         ),
     CommandSpec::new("diagnostics.crash_report", "Crash Report", crate::checked!("diagnostics.crash_report", read))
@@ -242,10 +242,6 @@ fn profile(_: &mut Session, p: &Value) -> Result<Value> {
 
 fn report_issue(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "diagnostics.report_issue";
-    // A host that takes problem reports its own way: nothing is gathered, queued or sent.
-    if let Some(why) = crate::report_issue::refusal() {
-        return Err(EngineError::Disabled(cmd.to_string(), why));
-    }
     let title = str_(p, "title").map(str::trim).unwrap_or_default();
     if title.is_empty() {
         return Err(bad(cmd, "`title` is required: a short title for the problem"));

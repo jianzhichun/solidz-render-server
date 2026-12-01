@@ -167,18 +167,9 @@ pub fn with_cjk_fallback(fonts: egui::FontDefinitions, bytes: Vec<u8>) -> Option
 
 /// `fonts` with `bytes` appended under `name` as the last fallback of every interface
 /// family. `None` when the bytes are not a font.
-fn with_fallback(fonts: egui::FontDefinitions, name: &str, bytes: Vec<u8>) -> Option<egui::FontDefinitions> {
-    with_shared_fallback(fonts, name, Arc::new(bytes))
-}
-
-/// [`with_fallback`] with bytes already shared: every installation uses that one copy.
-fn with_shared_fallback(mut fonts: egui::FontDefinitions, name: &str, bytes: egui::epaint::text::Blob) -> Option<egui::FontDefinitions> {
-    let centring = ttf_parser::Face::parse((*bytes).as_ref(), 0).ok().map(|face| line_gap_centring(&face))?;
-    let mut data = egui::FontData::from_blob(bytes, 0);
-    if [CJK_FALLBACK, CHINESE_FALLBACK, HANGUL_FALLBACK].contains(&name) {
-        data.tweak.y_offset_factor = centring;
-    }
-    fonts.font_data.insert(name.to_owned(), Arc::new(data));
+fn with_fallback(mut fonts: egui::FontDefinitions, name: &str, bytes: Vec<u8>) -> Option<egui::FontDefinitions> {
+    ttf_parser::Face::parse(&bytes, 0).ok()?;
+    fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
     for family in all_families() {
         let list = fonts.families.entry(family).or_default();
         list.retain(|entry| entry != name);
@@ -209,23 +200,6 @@ fn georgian_before_symbols(mut fonts: egui::FontDefinitions, language: &str) -> 
         }
     }
     fonts
-}
-
-/// The [`egui::FontTweak::y_offset_factor`] that draws a face's glyphs in the middle of the line
-/// it lays out: egui puts a face's line gap below its glyphs, so a CJK face with a gap (macOS's
-/// Hiragino Sans GB: half an em) drew Chinese a quarter of a line high, as primary face or as
-/// fallback. Half the gap, in ems; zero for a face without one (Noto Sans CJK, Microsoft YaHei).
-/// The gap is the one egui's metrics (skrifa) read, FreeType's choice: OS/2's when the font asks
-/// for its typographic metrics or has no hhea ascender and descender, else hhea's.
-fn line_gap_centring(face: &ttf_parser::Face) -> f32 {
-    let tables = face.tables();
-    let hhea = tables.hhea;
-    let typo = tables.os2.filter(|os2| {
-        os2.use_typographic_metrics()
-            || (hhea.ascender == 0 && hhea.descender == 0 && (os2.typographic_ascender() != 0 || os2.typographic_descender() != 0))
-    });
-    let gap = typo.map_or(hhea.line_gap, |os2| os2.typographic_line_gap());
-    f32::from(gap) / f32::from(face.units_per_em()) / 2.0
 }
 
 /// Use one primary CJK face for mixed-script labels in every sans weight family.
@@ -371,6 +345,18 @@ pub const CHINESE_FONT_KEYWORDS: &[&str] = &[
 pub fn is_chinese_font_name(file_name: &str) -> bool {
     let name = file_name.to_ascii_lowercase();
     CHINESE_FONT_KEYWORDS.iter().any(|k| name.contains(k))
+}
+
+/// Whether a font file name looks like an Arabic fallback face.
+pub fn is_arabic_font_name(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    ["arabic", "naskh", "kufi", "kacst", "amiri", "scheherazade"].iter().any(|k| name.contains(k))
+}
+
+/// Whether a font file name looks like a Hebrew fallback face.
+pub fn is_hebrew_font_name(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    ["hebrew", "frank", "david", "miriam", "heebo", "rubik", "assistant"].iter().any(|k| name.contains(k))
 }
 
 /// Whether the first face in `bytes` draws `c`: some candidates (an older Arial, a trimmed
@@ -527,18 +513,17 @@ pub fn setup_fonts_for(ctx: &egui::Context, language: &str, ui_font: &str) {
 
 /// The system fallback faces, searched for once and kept: reading them takes long on a system
 /// with large CJK fonts, so the app starts that search on a thread and draws its first frame
-/// with the bundled faces (see [`load_system_fonts_in_background`]). Shared with the installed
-/// fonts, not copied into them: these files can be tens of megabytes each.
+/// with the bundled faces (see [`load_system_fonts_in_background`]).
 #[cfg(not(target_arch = "wasm32"))]
 struct SystemFonts {
-    cjk: Option<egui::epaint::text::Blob>,
-    chinese: Option<egui::epaint::text::Blob>,
-    hangul: Option<egui::epaint::text::Blob>,
-    thai: Option<egui::epaint::text::Blob>,
-    hebrew: Option<egui::epaint::text::Blob>,
-    arabic: Option<egui::epaint::text::Blob>,
-    georgian: Option<egui::epaint::text::Blob>,
-    lao: Option<egui::epaint::text::Blob>,
+    cjk: Option<Vec<u8>>,
+    chinese: Option<Vec<u8>>,
+    hangul: Option<Vec<u8>>,
+    thai: Option<Vec<u8>>,
+    hebrew: Option<Vec<u8>>,
+    arabic: Option<Vec<u8>>,
+    georgian: Option<Vec<u8>>,
+    lao: Option<Vec<u8>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -552,22 +537,11 @@ fn system_fallbacks() -> &'static SystemFonts {
         let hangul = first_candidate(fallback::HANGUL);
         let lao = lao_font();
         let thai = first_candidate(fallback::THAI);
-        let hebrew =
-            fallback::candidate_files(fallback::HEBREW).find_map(|path| try_read_font(std::path::Path::new(path)).filter(|bytes| covers(bytes, 'א')));
+        let hebrew = hebrew_font();
         let arabic = arabic_font();
         let georgian = fallback::candidate_files(fallback::GEORGIAN)
             .find_map(|path| try_read_font(std::path::Path::new(path)).filter(|bytes| covers(bytes, 'ა')));
-        let shared = |bytes: Option<Vec<u8>>| bytes.map(|b| -> egui::epaint::text::Blob { Arc::new(b) });
-        SystemFonts {
-            cjk: shared(cjk),
-            chinese: shared(chinese),
-            hangul: shared(hangul),
-            thai: shared(thai),
-            hebrew: shared(hebrew),
-            arabic: shared(arabic),
-            georgian: shared(georgian),
-            lao: shared(lao),
-        }
+        SystemFonts { cjk, chinese, hangul, thai, hebrew, arabic, georgian, lao }
     })
 }
 
@@ -648,7 +622,7 @@ fn install_fonts(ctx: &egui::Context, language: &str, ui_font: &str, system: Opt
             _ => lao.clone(),
         };
         if let Some(bytes) = bytes
-            && let Some(with_fallback) = with_shared_fallback(fonts.clone(), name, bytes)
+            && let Some(with_fallback) = with_fallback(fonts.clone(), name, bytes)
         {
             fonts = with_fallback;
         }
@@ -681,7 +655,7 @@ fn find_system_chinese_font() -> Option<Vec<u8>> {
     if let Some(bytes) = first_candidate(fallback::SIMPLIFIED_CHINESE) {
         return Some(bytes);
     }
-    find_chinese_font_in(&chinese_font_dirs())
+    find_chinese_font_in(&system_font_dirs())
 }
 
 /// A character only fonts covering simplified Chinese draw: 设 (as in 设置, "settings"), boxed in
@@ -695,11 +669,10 @@ fn draws_simplified_chinese(bytes: &[u8]) -> bool {
     ttf_parser::Face::parse(bytes, 0).is_ok_and(|face| face.glyph_index(SIMPLIFIED_CHINESE_PROBE).is_some())
 }
 
-/// The system and per-user font folders searched for a Chinese font when no candidate path has
-/// one, on every desktop system (#3376: Linux and Windows searched only the fixed paths, so a
-/// Japanese CJK font drew the Chinese UI alone and its simplified characters showed as boxes).
+/// The system and per-user font folders searched when no candidate path has a script fallback,
+/// on every desktop system (#3376, #12670: covers distro layouts like openSUSE, Flatpak, and per-user installs).
 #[cfg(not(target_arch = "wasm32"))]
-fn chinese_font_dirs() -> Vec<std::path::PathBuf> {
+fn system_font_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(target_os = "windows")]
     {
@@ -742,14 +715,54 @@ fn find_chinese_font_in(dirs: &[std::path::PathBuf]) -> Option<Vec<u8>> {
     dirs.iter().find_map(|dir| scan_dir_for_font_where(dir, 3, is_chinese_font_name, draws_simplified_chinese))
 }
 
-/// The first Arabic font in `CRAFT_FONTS_DIR` (`NotoSansArabic-Regular.ttf`) or the candidate
-/// paths that draws Arabic.
+/// The first font in `dirs` (searched three folders deep) with an Arabic font's name that draws Arabic.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_arabic_font_in(dirs: &[std::path::PathBuf]) -> Option<Vec<u8>> {
+    dirs.iter().find_map(|dir| scan_dir_for_font_where(dir, 3, is_arabic_font_name, draws_arabic))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn draws_arabic(bytes: &[u8]) -> bool {
+    covers(bytes, 'ب')
+}
+
+/// The first Arabic font in `CRAFT_FONTS_DIR`, `SOLIDCRAFT_FONT_DIRS`, the fixed candidate paths,
+/// or a scan of [`system_font_dirs`] that draws Arabic (#12670).
 #[cfg(not(target_arch = "wasm32"))]
 fn arabic_font() -> Option<Vec<u8>> {
-    let pack = std::env::var("CRAFT_FONTS_DIR").ok().map(|dir| std::path::PathBuf::from(dir).join("NotoSansArabic-Regular.ttf"));
-    pack.into_iter()
-        .chain(fallback::candidate_files(fallback::ARABIC).map(std::path::PathBuf::from))
-        .find_map(|path| try_read_font(&path).filter(|bytes| covers(bytes, 'ب')))
+    let pack = std::env::var_os("CRAFT_FONTS_DIR").into_iter().flat_map(|dir| {
+        let base = std::path::PathBuf::from(dir);
+        [base.join("NotoSansArabic-Regular.ttf"), base.join("NotoSansArabic[wdth,wght].ttf")]
+    });
+    pack.chain(fallback::candidate_files(fallback::ARABIC).map(std::path::PathBuf::from))
+        .find_map(|path| try_read_font(&path).filter(|bytes| draws_arabic(bytes)))
+        .or_else(|| find_arabic_font_in(&solidcraft_engine::sketch::font_override_dirs()))
+        .or_else(|| find_arabic_font_in(&system_font_dirs()))
+}
+
+/// The first font in `dirs` (searched three folders deep) with a Hebrew font's name that draws Hebrew.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_hebrew_font_in(dirs: &[std::path::PathBuf]) -> Option<Vec<u8>> {
+    dirs.iter().find_map(|dir| scan_dir_for_font_where(dir, 3, is_hebrew_font_name, draws_hebrew))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn draws_hebrew(bytes: &[u8]) -> bool {
+    covers(bytes, 'א')
+}
+
+/// The first Hebrew font in `CRAFT_FONTS_DIR`, `SOLIDCRAFT_FONT_DIRS`, the fixed candidate paths,
+/// or a scan of [`system_font_dirs`] that draws Hebrew (#12670).
+#[cfg(not(target_arch = "wasm32"))]
+fn hebrew_font() -> Option<Vec<u8>> {
+    let pack = std::env::var_os("CRAFT_FONTS_DIR").into_iter().flat_map(|dir| {
+        let base = std::path::PathBuf::from(dir);
+        [base.join("NotoSansHebrew-Regular.ttf"), base.join("NotoSansHebrew[wdth,wght].ttf")]
+    });
+    pack.chain(fallback::candidate_files(fallback::HEBREW).map(std::path::PathBuf::from))
+        .find_map(|path| try_read_font(&path).filter(|bytes| draws_hebrew(bytes)))
+        .or_else(|| find_hebrew_font_in(&solidcraft_engine::sketch::font_override_dirs()))
+        .or_else(|| find_hebrew_font_in(&system_font_dirs()))
 }
 
 /// The first Lao font in `CRAFT_FONTS_DIR`, Windows per-user fonts, or the candidate
@@ -845,7 +858,7 @@ mod tests {
     #[test]
     fn chinese_font_folders_include_flatpak_host_fonts() {
         for dir in ["/run/host/fonts", "/run/host/user-fonts"] {
-            assert!(chinese_font_dirs().contains(&std::path::PathBuf::from(dir)), "missing {dir}");
+            assert!(system_font_dirs().contains(&std::path::PathBuf::from(dir)), "missing {dir}");
         }
     }
 
@@ -1024,7 +1037,7 @@ mod tests {
         // Both installations happen before the first frame, like a fast cached web fetch.
         assert!(install_cjk_font_for(
             &ctx,
-            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf")).to_vec(),
+            include_bytes!(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf")).to_vec(),
             "ja",
         ));
         let installed = ctx.data(|d| d.get_temp::<FontDefinitions>(installed_fonts_id())).unwrap();
@@ -1047,7 +1060,7 @@ mod tests {
 
     #[test]
     fn japanese_and_chinese_fallbacks_cover_semibold_text() {
-        let japanese = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf"));
+        let japanese = include_bytes!(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf"));
         let chinese = find_system_chinese_font();
         for language in ["ja", "zh"] {
             let mut fonts = look::definitions();
@@ -1159,8 +1172,8 @@ mod tests {
     /// for Hangul draws Hangul. A machine without one finds none, which says nothing.
     #[test]
     fn the_system_search_finds_each_script_in_its_own_list() {
-        let has = |bytes: &egui::epaint::text::Blob, text: &str| {
-            let face = ttf_parser::Face::parse((**bytes).as_ref(), 0).unwrap();
+        let has = |bytes: &Vec<u8>, text: &str| {
+            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
             text.chars().all(|c| face.glyph_index(c).is_some())
         };
         let found = system_fallbacks();
@@ -1327,75 +1340,6 @@ mod tests {
         }
     }
 
-    /// `bytes` with hhea's ascender, descender and line gap set to `metrics`, in font units.
-    fn with_hhea(mut bytes: Vec<u8>, metrics: [i16; 3]) -> Vec<u8> {
-        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
-        let record = (0..tables).map(|i| 12 + 16 * i).find(|&at| &bytes[at..at + 4] == b"hhea").unwrap();
-        let at = u32::from_be_bytes(bytes[record + 8..record + 12].try_into().unwrap()) as usize + 4;
-        for (i, value) in metrics.into_iter().enumerate() {
-            bytes[at + 2 * i..at + 2 * i + 2].copy_from_slice(&value.to_be_bytes());
-        }
-        bytes
-    }
-
-    /// The bundled Simplified Chinese subset with the vertical metrics of macOS's Hiragino Sans GB:
-    /// ascender 880, descender −120 and a line gap of half an em.
-    fn chinese_face_with_a_line_gap() -> Vec<u8> {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/craft-ui-sc/CraftUI-SC.otf"));
-        with_hhea(bytes.to_vec(), [880, -120, 500])
-    }
-
-    #[test]
-    fn a_face_is_moved_down_by_half_the_line_gap_egui_reads() {
-        let centring = |bytes: &[u8]| line_gap_centring(&ttf_parser::Face::parse(bytes, 0).unwrap());
-        assert_eq!(centring(&chinese_face_with_a_line_gap()), 0.25);
-        let noto_metrics = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/craft-ui-sc/CraftUI-SC.otf"));
-        assert_eq!(centring(noto_metrics), 0.0, "no gap, no tweak");
-        // hhea's gap (67), not OS/2's (307): the font doesn't ask for its typographic metrics.
-        let liberation = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../sketch/assets/fonts/liberation-sans/LiberationSans-Regular.ttf"));
-        assert_eq!(centring(liberation), 67.0 / 2048.0 / 2.0);
-        // Plex asks for them: OS/2's gap (0) counts, not hhea's.
-        assert_eq!(centring(&with_hhea(look::PLEX_SANS.to_vec(), [1025, -275, 500])), 0.0);
-    }
-
-    /// A Chinese UI on a Mac without PingFang leads with Hiragino Sans GB, and egui laid out its
-    /// half-em line gap below the glyphs: every label sat a quarter of a line high. An ideograph of
-    /// a face with that gap sits in the middle of its row, leading a Chinese UI or behind Plex.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn chinese_with_a_line_gap_sits_in_the_middle_of_its_row() {
-        let size = 40.0;
-        let installs: [(&str, fn(&egui::Context, Vec<u8>, &str)); 2] = [
-            ("desktop", |ctx, bytes, language| {
-                let system = SystemFonts {
-                    cjk: None,
-                    chinese: Some(Arc::new(bytes)),
-                    hangul: None,
-                    thai: None,
-                    hebrew: None,
-                    arabic: None,
-                    georgian: None,
-                    lao: None,
-                };
-                install_fonts(ctx, language, "", Some(&system));
-            }),
-            ("web", |ctx, bytes, language| assert!(install_web_script_fonts(ctx, None, Some(bytes), None, language))),
-        ];
-        for (path, install) in installs {
-            for language in ["zh", "en"] {
-                let ctx = egui::Context::default();
-                install(&ctx, chinese_face_with_a_line_gap(), language);
-                ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
-                let galley = ctx.fonts_mut(|f| f.layout_no_wrap("模".into(), FontId::proportional(size), egui::Color32::WHITE));
-                let row = &galley.rows[0].row;
-                let glyph = &row.glyphs[0];
-                let ink_middle = glyph.pos.y + glyph.uv_rect.offset.y + glyph.uv_rect.size.y / 2.0;
-                let high = (row.size.y / 2.0 - ink_middle) / size;
-                assert!(high.abs() < 0.05, "{path} {language}: 模 sits {high} em above the middle of its row");
-            }
-        }
-    }
-
     /// A Ukrainian UI drew Cyrillic wide and loose: the bundled CJK face (BIZ UDPGothic) sets every
     /// Cyrillic glyph in a full em, so it may only draw a non-CJK UI's text when nothing else has
     /// the glyph. A CJK UI still leads with it, so its digits share the CJK baseline.
@@ -1497,7 +1441,7 @@ mod tests {
     }
 
     fn japanese_font_bytes() -> Vec<u8> {
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf")).unwrap()
+        std::fs::read(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf")).unwrap()
     }
 
     #[test]
@@ -1535,8 +1479,34 @@ mod tests {
     }
 
     #[test]
+    fn arabic_and_hebrew_folder_scans_check_names_and_glyph_coverage() {
+        for name in ["NotoSansArabic-Regular.ttf", "NotoNaskhArabic-Regular.ttf", "KacstOne.ttf"] {
+            assert!(is_arabic_font_name(name), "{name} should match Arabic keywords");
+        }
+        assert!(!is_arabic_font_name("DejaVuSans.ttf"));
+        for name in ["NotoSansHebrew-Regular.ttf", "NotoSansHebrew[wdth,wght].ttf", "FrankRuhlLibre.ttf"] {
+            assert!(is_hebrew_font_name(name), "{name} should match Hebrew keywords");
+        }
+        assert!(!is_hebrew_font_name("BIZUDPGothic-Regular.ttf"));
+
+        // Non-covering font bytes under an Arabic/Hebrew filename must be rejected even when found.
+        let folder = FontFolder::new("bidi-scan");
+        let truetype = folder.0.join("truetype").join("noto");
+        std::fs::create_dir_all(&truetype).unwrap();
+        let non_bidi = japanese_font_bytes();
+        std::fs::write(truetype.join("NotoSansArabic-Regular.ttf"), &non_bidi).unwrap();
+        std::fs::write(truetype.join("NotoSansHebrew-Regular.ttf"), &non_bidi).unwrap();
+        assert_eq!(scan_dir_for_font_where(&folder.0, 3, is_arabic_font_name, |_| true), Some(non_bidi.clone()));
+        assert_eq!(find_arabic_font_in(std::slice::from_ref(&folder.0)), None);
+        assert_eq!(scan_dir_for_font_where(&folder.0, 3, is_hebrew_font_name, |_| true), Some(non_bidi));
+        assert_eq!(find_hebrew_font_in(std::slice::from_ref(&folder.0)), None);
+        assert_eq!(find_arabic_font_in(&[folder.0.join("missing")]), None);
+        assert_eq!(find_hebrew_font_in(&[folder.0.join("missing")]), None);
+    }
+
+    #[test]
     fn web_chinese_subset_draws_simplified_settings() {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/craft-ui-sc/CraftUI-SC.otf")).to_vec();
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/craft-ui-sc/CraftUI-SC.otf")).to_vec();
         let ctx = test_context();
         assert!(install_web_script_fonts(&ctx, None, Some(bytes), None, "zh"));
         let installed = ctx.data(|d| d.get_temp::<FontDefinitions>(installed_fonts_id())).unwrap();
@@ -1563,7 +1533,7 @@ mod tests {
     /// The Korean web face leads the sans families for a Korean UI and draws Hangul (#15208).
     #[test]
     fn web_korean_subset_draws_hangul_settings() {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/craft-ui-kr/CraftUI-KR.otf")).to_vec();
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/craft-ui-kr/CraftUI-KR.otf")).to_vec();
         let ctx = test_context();
         assert!(install_web_script_fonts(&ctx, None, None, Some(bytes), "ko"));
         let installed = ctx.data(|d| d.get_temp::<FontDefinitions>(installed_fonts_id())).unwrap();
@@ -1592,7 +1562,7 @@ mod tests {
     /// catalog has a glyph in it (#15208).
     #[test]
     fn the_korean_subset_covers_every_hangul_character() {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/craft-ui-kr/CraftUI-KR.otf"));
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/package-inputs/assets/fonts/craft-ui-kr/CraftUI-KR.otf"));
         let face = ttf_parser::Face::parse(bytes, 0).unwrap();
         for code in 0xAC00..=0xD7A3 {
             let c = char::from_u32(code).unwrap();

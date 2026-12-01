@@ -54,8 +54,7 @@ fn status(id: &str, status: &str, message: &str, extra: Value) {
 
 /// Take the agents' requests and keep their statuses up to date. Called every frame.
 pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
-    // Under a host product's name this app takes no agent's report (`brand`).
-    if app.services.tickets_http.is_none() || !crate::brand::own_report_flow() {
+    if app.services.tickets_http.is_none() {
         return;
     }
     mailbox::attach_host();
@@ -137,6 +136,15 @@ fn report_progress(app: &mut SolveApp) {
     match app.tickets.outcome.clone() {
         Some(Outcome::Opened(url)) => {
             status(&id, "opened", "The report is open in the person's browser: they sign in there and click File ticket.", json!({ "url": url }));
+            app.tickets.agent = None;
+        }
+        Some(Outcome::AlreadySent(url)) => {
+            status(
+                &id,
+                "opened",
+                "The same report was sent in the last 30 minutes, so nothing new was sent: its page is offered to the person again.",
+                json!({ "url": url, "already_sent": true }),
+            );
             app.tickets.agent = None;
         }
         Some(Outcome::Queued(why)) => {
