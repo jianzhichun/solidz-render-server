@@ -16,10 +16,10 @@ use crate::adapters::pictures::Pictures;
 use crate::adapters::readback::Readback;
 use crate::domain::geometry::FrameSize;
 
-/// What the host chose for the UI (flags).
+/// What the host chose for the UI (flags, then `look`).
 #[derive(Clone, Debug)]
 pub struct UiOptions {
-    /// A registered locale id (`zh`, `crates/ui-text/src/lib.rs:160-175`).
+    /// The host's language tag (`zh`, `zh-CN`, `en`), read as a catalogue id by `host::language`.
     pub lang: String,
     pub dark: bool,
 }
@@ -80,8 +80,7 @@ impl UiHost {
         solidcraft_render_server::host::editor(&mut app);
         // Slow edits off the UI thread: the anti-freeze guarantee (`apps/solidcraft/src/main.rs:1325`).
         app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
-        app.preferences.language = opts.lang.clone();
-        app.preferences.theme = if opts.dark { "dark" } else { "light" }.to_string();
+        solidcraft_render_server::host::look(&mut app, opts.dark, &opts.lang);
         app.services.graphics_backend = gpu.backend;
         app.services.graphics_adapters = gpu
             .rs
@@ -130,6 +129,13 @@ impl UiHost {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+    }
+
+    /// The host switched its theme or language: the next pass draws in them (`host::look`).
+    pub fn set_look(&mut self, opts: &UiOptions) {
+        solidcraft_render_server::host::look(&mut self.app, opts.dark, &opts.lang);
+        self.theme = if opts.dark { egui::Theme::Dark } else { egui::Theme::Light };
+        log::info!("look: {} {}", if opts.dark { "dark" } else { "light" }, self.app.preferences.language);
     }
 
     /// CSS px per UI point: the UI's own zoom (1 unless a preference changes it).

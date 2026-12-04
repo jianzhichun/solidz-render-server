@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Moves with any change an old peer would misread (`hello.v`).
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Moves with any change an old peer would misread (`hello.v`). 2: `look` (a host that heard 1 sends
+/// none).
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Frames the host may have unacknowledged; one `ack` gives one back.
 pub const INITIAL_CREDITS: u32 = 2;
 /// Passes (and so frames) per second, at most.
@@ -77,7 +78,8 @@ pub enum ServerMsg {
 }
 
 /// Host → render server. `input.events` stay raw JSON here: each is read on its own
-/// ([`super::input::parse_events`]), so one event a newer page sends cannot drop the rest.
+/// ([`super::input::parse_events`]), so one event a newer page sends cannot drop the rest. `look`:
+/// the host's theme and language now (`lang` a BCP 47 tag, `zh-CN`, `en`), followed from the next pass.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "k", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum HostMsg {
@@ -89,10 +91,18 @@ pub enum HostMsg {
     Answer { ask: u32, path: Option<String> },
     Stop { why: String },
     Error { code: String, message: String },
+    Look { theme: Theme, lang: String },
 }
 
 /// The kinds the host may send (PROTOCOL.md, "Host → render server").
-const HOST_KINDS: [&str; 8] = ["input", "resize", "visible", "ack", "policy", "answer", "stop", "error"];
+const HOST_KINDS: [&str; 9] = ["input", "resize", "visible", "ack", "policy", "answer", "stop", "error", "look"];
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Dark,
+    Light,
+}
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -241,6 +251,7 @@ mod tests {
         assert_eq!(parse(json!({"k": "policy", "readOnly": null})), Ok(HostMsg::Policy { read_only: None }));
         assert_eq!(parse(json!({"k": "answer", "ask": 2, "path": "/s/a.step"})), Ok(HostMsg::Answer { ask: 2, path: Some("/s/a.step".into()) }));
         assert!(matches!(parse(json!({"k": "input", "seq": 1, "events": [{"e": "gone"}]})), Ok(HostMsg::Input { seq: 1, .. })));
+        assert_eq!(parse(json!({"k": "look", "theme": "dark", "lang": "zh-CN"})), Ok(HostMsg::Look { theme: Theme::Dark, lang: "zh-CN".into() }));
     }
 
     #[test]
@@ -250,5 +261,6 @@ mod tests {
         assert_eq!(code(b"not json"), ErrorCode::Malformed);
         assert_eq!(code(br#"{"k":"frame"}"#), ErrorCode::UnknownKind);
         assert_eq!(code(br#"{"k":"resize","w":"wide"}"#), ErrorCode::Malformed);
+        assert_eq!(code(br#"{"k":"look","theme":"blue","lang":"en"}"#), ErrorCode::Malformed);
     }
 }

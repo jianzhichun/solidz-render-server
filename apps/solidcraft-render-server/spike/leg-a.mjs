@@ -143,7 +143,7 @@ function onMessage(h, payload) {
   switch (h.k) {
     case 'hello': {
       marks.hello = now()
-      const ok = h.v === 1 && crypto.timingSafeEqual(Buffer.from(h.token), Buffer.from(renderToken))
+      const ok = h.v === 2 && crypto.timingSafeEqual(Buffer.from(h.token), Buffer.from(renderToken))
       notes.push(`hello: ${h.backend} ${h.adapter} software=${h.software} token=${ok}`)
       if (!ok) return send({ k: 'error', code: 'token', message: 'wrong token' })
       send({ k: 'policy', readOnly: opt.policy ?? null })

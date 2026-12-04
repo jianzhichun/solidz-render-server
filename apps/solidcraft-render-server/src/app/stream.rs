@@ -24,7 +24,7 @@ use crate::domain::geometry::FrameSize;
 use crate::domain::input::{self, InputEvent, Translator};
 use crate::domain::pacing::Schedule;
 use crate::domain::samples::Msaa;
-use crate::domain::wire::{ByeWhy, HostMsg, PROTOCOL_VERSION, ServerMsg};
+use crate::domain::wire::{ByeWhy, HostMsg, PROTOCOL_VERSION, ServerMsg, Theme};
 
 /// Exit codes the host may read (it acts on `bye`; these are for logs).
 pub const EXIT_OK: i32 = 0;
@@ -315,6 +315,10 @@ impl Stream {
             }
             HostMsg::Policy { read_only } => {
                 self.read_only.set(&mut self.ui.app, read_only);
+                self.schedule.want();
+            }
+            HostMsg::Look { theme, lang } => {
+                self.ui.set_look(&UiOptions { lang, dark: theme == Theme::Dark });
                 self.schedule.want();
             }
             HostMsg::Answer { ask, path } => {

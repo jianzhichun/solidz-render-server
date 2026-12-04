@@ -1,4 +1,4 @@
-# solidcraft-render-server wire protocol, version 1
+# solidcraft-render-server wire protocol, version 2
 
 The render server runs the editing UI (`SolveApp`, `embed_editor` on) with no window, draws each frame
 into an offscreen texture, and streams it to an embedding host. The host sends the user's pointer,
@@ -6,6 +6,10 @@ keyboard and IME input back as UI input. The design file and the exports stay th
 
 This file is the Rust side's copy of the protocol. The embedding host (SolidZ) keeps the same protocol
 as TypeScript types; the two must agree field by field, and `v` moves with any change an old peer would misread.
+
+Versions: 1, the first; 2 adds `look` (host → render server), the theme and language changed while
+the UI runs. A host takes `hello.v` 1 or 2, and sends `look` only after a `hello` that says 2: a
+render server of version 1 keeps the theme and language it was started with.
 
 ## Legs and framing
 
@@ -18,8 +22,8 @@ as TypeScript types; the two must agree field by field, and `v` moves with any c
 + payload bytes (the rest of the envelope). Only `frame` has a payload; every other kind has none.
 
 Limits: header at most 1 MiB (`1 << 20`); envelope at most 64 MiB (`64 << 20`). A peer that receives
-more, a header that is not a JSON object, a kind it does not know for that direction, or `v` other
-than its own sends `error` and closes the connection.
+more, a header that is not a JSON object, a kind it does not know for that direction, or a `v` it
+does not take (above) sends `error` and closes the connection.
 
 Messages on one leg arrive in the order they were sent. The host relays to the page exactly
 `frame`, `cursor`, `ime`, `copied` (unchanged, payload included), and to the render server exactly
@@ -41,6 +45,10 @@ the page's `input`, `resize`, `visible`, `ack` (unchanged). Everything else is t
 ```
 solidcraft-render-server --stream 127.0.0.1:PORT [--session ID] [--size WxH] [--dpr N] [--lang zh] [--theme dark|light] [--config-dir DIR]
 ```
+
+`--lang` is the host's language as a BCP 47 tag (`zh`, `zh-CN`, `en-US`), read as upstream reads the
+system's: the exact catalogue, else its base language, Chinese by script or region, else English;
+`--theme` the host's light or dark. Both can change later (`look`).
 
 `--config-dir DIR` (absolute; a relative one is refused: exit 1 before `hello`, the reason on stderr): SolidCraft's
 per-user files are kept in `DIR` instead of the user's own folders (`%LOCALAPPDATA%\SolidCraft`,
@@ -87,7 +95,7 @@ Sequence:
 3. render server builds the pipelines, opens the control channel on `127.0.0.1:0`, draws the first
    frame, sends `ready` (within 60 s of `hello`).
 4. steady state: `frame` / `cursor` / `ime` / `copied` / `ask_*` up; `input` / `resize` / `visible` /
-   `ack` / `policy` / `answer` down.
+   `ack` / `policy` / `answer` / `look` down.
 5. end: host sends `stop` → render server finishes the frame, stops the control channel, sends `bye`,
    exits within 5 s (else the host kills it). The render server also exits, with `bye`
    `host-gone` if it can still write, when leg A closes or errors: it never outlives its host.
@@ -104,7 +112,7 @@ Field names are exactly as written (JSON). Rust: one enum per direction with
 
 | `k` | fields | when |
 |---|---|---|
-| `hello` | `v: u32` (=1), `token: string`, `pid: u32`, `version: string` (the app version), `backend: "metal"\|"dx12"\|"vulkan"\|"gl"\|null`, `adapter: string`, `software: bool` | first message |
+| `hello` | `v: u32` (=2), `token: string`, `pid: u32`, `version: string` (the app version), `backend: "metal"\|"dx12"\|"vulkan"\|"gl"\|null`, `adapter: string`, `software: bool` | first message |
 | `ready` | `controlPort: u16`, `w: u32`, `h: u32` (device px), `dpr: f32`, `samples: u32` (scene MSAA in effect) | control channel up, first frame drawn |
 | `frame` | `seq: u64` (from 1), `inputSeq: u64` (highest `input.seq` the pass read; 0 none), `w: u32`, `h: u32`, `dpr: f32`, `full: bool`, `rects: [FrameRect]`, `timing: FrameTiming`; payload | below |
 | `cursor` | `icon: CursorIcon` | when the cursor changes |
@@ -127,6 +135,7 @@ Field names are exactly as written (JSON). Rust: one enum per direction with
 | `policy` | `readOnly: string \| null` | read-only on with this reason, or off |
 | `answer` | `ask: u32`, `path: string \| null` | resolves that ask's picker future; null = cancel |
 | `stop` | `why: string` | finish and exit |
+| `look` | `theme: "dark"\|"light"`, `lang: string` (as `--lang`) | the host switched its theme or language: the next pass draws in them, as the UI's own Settings switch them (the theme preference and its dark flag, the language preference); nothing restarts and the design is untouched. Version 2 |
 | `error` | as above | then close |
 
 A save's `answer` is a place of the host's (its staging folder): the UI writes the file there, the
@@ -139,7 +148,8 @@ location; nothing else on the wire changes.
 `attach {v, session, w, h, dpr, theme, lang}` (page → host, first), `choose_cancel {ask}`,
 `restart {}`; `status {state: "starting"|"live"|"fallback"|"stopped", reason?, readOnly}`,
 `choose_file {ask, exts}`, `notice {level: "info"|"warn", text}` (host → page). Listed so the kinds
-never collide.
+never collide. The page's `look {theme, lang}` (its host switched) is the host's to act on: it starts
+the next render server with it and sends its own `look` to one of version 2.
 
 ## Shared types
 
