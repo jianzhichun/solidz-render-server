@@ -152,7 +152,7 @@ pub fn report_card(
     let card = crate::Container::show_backing(
         ui,
         egui::Frame::NONE
-            .fill(t.table_fill())
+            .fill(t.card_fill)
             .stroke(t.container_border(if *expanded { t.form_primary } else { t.border }))
             .corner_radius(t.radius_lg)
             .inner_margin(egui::Margin::same(t.space_4 as i8)),
@@ -170,14 +170,9 @@ pub fn report_card(
                         actions(ReportCardAction::Delete, &delete);
                         solidcraft_ui_registry::publish_target(&format!("dialog:card:{key}:delete"), delete.rect);
                         delete.backing_on_hover_text(label);
-                        // SolidCraft's own issue tracker: not offered under a host product's name
-                        // (`solidcraft_ui_text::set_product_name`), whose reports are its own.
-                        if solidcraft_ui_text::product_name() == solidcraft_ui_text::PRODUCT_NAME {
-                            let report =
-                                crate::icon_label_button(ui, solidcraft_ui_text::tr_by_id("ui.crash_card.report"), "bug_report", true, false);
-                            actions(ReportCardAction::Report, &report);
-                            solidcraft_ui_registry::publish_target(&format!("dialog:card:{key}:report"), report.rect);
-                        }
+                        let report = crate::icon_label_button(ui, solidcraft_ui_text::tr_by_id("ui.crash_card.report"), "bug_report", true, false);
+                        actions(ReportCardAction::Report, &report);
+                        solidcraft_ui_registry::publish_target(&format!("dialog:card:{key}:report"), report.rect);
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(ui.available_width().max(0.0), t.control_height + t.space_4), egui::Sense::click());
                         if response.clicked() {
@@ -193,7 +188,7 @@ pub fn report_card(
                             egui::pos2(chevron.right() + t.space_8 + t.control_height / 2.0, rect.center().y),
                             vec2(t.control_height, t.control_height),
                         );
-                        ui.painter().rect_filled(tile, t.control_radius, t.table_fill().lerp_to_gamma(summary.ink, 0.14));
+                        ui.painter().rect_filled(tile, t.control_radius, t.card_fill.lerp_to_gamma(summary.ink, 0.14));
                         if summary.icon == "warning" {
                             // The warning master has a filled face: a flat mask loses its exclamation mark.
                             crate::icons::paint_danger(ui.painter(), tile.shrink(t.space_6), summary.icon, 1.0);

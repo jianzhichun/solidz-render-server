@@ -456,10 +456,6 @@ pub fn keys(app: &SolveApp, id: &str) -> Vec<String> {
 }
 
 fn keys_with(keymap: &Keymap, preferences: &crate::prefs::Prefs, id: &str) -> Vec<String> {
-    // A command the host refuses has no key (`brand::refuse_commands`).
-    if crate::brand::refused(id).is_some() {
-        return Vec::new();
-    }
     match keymap.custom.get(id) {
         Some(keys) => keys.clone(),
         None => base_keys_with(keymap, preferences, id).into_iter().map(str::to_string).collect(),
@@ -510,9 +506,6 @@ pub(crate) fn drag_zoom_held(app: &SolveApp, input: &egui::InputState) -> bool {
 
 /// Use the spec already available when walking the command list.
 fn keys_for_spec<'a>(app: &'a SolveApp, command: &CommandSpec) -> Vec<&'a str> {
-    if crate::brand::refused(command.id).is_some() {
-        return Vec::new();
-    }
     match app.keymap.custom.get(command.id) {
         Some(keys) => keys.iter().map(String::as_str).collect(),
         None => match crate::keyboard_profiles::chosen(app).and_then(|p| p.keys_of(app, command.id)) {
@@ -1168,7 +1161,7 @@ pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some((id, "reset")) => reset(app, Some(&id)),
         Some((_, "export")) => {
             let text = crate::toolbar_custom::export(app).to_string();
-            app.pick_save(&format!("{} shortcuts.json", solidcraft_ui_text::product_name()), &["json"], move |app, path| {
+            app.pick_save("SolidCraft shortcuts.json", &["json"], move |app, path| {
                 if let Some(path) = path {
                     // Through `vfs`, like every other save: the web app hands it out as a download.
                     app.keymap.message = solidcraft_engine::io::vfs::write(&path, text.as_bytes()).err().map(|e| format!("export: {e}"));
@@ -1349,8 +1342,7 @@ fn shortcut_row(app: &SolveApp, row: &mut ui_kit::TableRow<'_>, command: &Comman
 fn outcome(app: &SolveApp, ui: &mut egui::Ui) -> Option<&'static str> {
     let mut chosen = None;
     if let Some(m) = &app.keymap.message {
-        // "{key} is used by SolidCraft itself", an import's refusal: the product a host named.
-        ui_kit::text(ui, &solidcraft_ui_text::branded(m), ui_kit::Text::Report("keymap_message", true));
+        ui_kit::text(ui, m, ui_kit::Text::Report("keymap_message", true));
     }
     if let Some((id, key, _, holders)) = app.keymap.conflict.clone() {
         // Says what the one click does (#24303): the key leaves the commands that hold it and
@@ -1458,7 +1450,9 @@ mod tests {
                     );
                 });
                 output.textures_delta.clear();
-                let selected = if hovered { t.selected_bg.lerp_to_gamma(t.form_primary, 0.08) } else { t.selected_bg };
+                // The card token's selection: the selection colour with a touch of the primary, a little more under the pointer.
+                let chosen = t.selected_bg.blend(t.form_primary.gamma_multiply(0.15));
+                let selected = if hovered { chosen.lerp_to_gamma(t.form_primary, 0.08) } else { chosen };
                 assert_eq!(
                     output
                         .shapes
@@ -1473,7 +1467,7 @@ mod tests {
                         .shapes
                         .iter()
                         .filter(|s| matches!(&s.shape, egui::Shape::Rect(r)
-                    if r.rect == rect && r.fill == t.text.gamma_multiply(0.06)))
+                    if r.rect == rect && r.fill == t.hover))
                         .count(),
                     usize::from(hovered && !recording)
                 );

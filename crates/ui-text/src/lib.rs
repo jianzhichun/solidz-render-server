@@ -7,9 +7,6 @@
 //! `en` and is the fallback for a message a translation lacks. With nothing installed (or no `en`
 //! catalog among them) every id reads as itself, the language is `en` and no other language is
 //! supported.
-//!
-//! A host that carries SolidCraft inside another product names it once with [`set_product_name`]:
-//! every message then says that name where it says SolidCraft, in every language.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -24,52 +21,82 @@ pub use numbered::{Filled, Msg};
 /// A catalog's messages: stable id → text.
 pub type Messages = BTreeMap<String, String>;
 
-/// The product the messages name unless a host names another ([`set_product_name`]).
-pub const PRODUCT_NAME: &str = "SolidCraft";
-
-/// The product a host named, set once before the first message is read.
-static PRODUCT: OnceLock<String> = OnceLock::new();
-
-/// Name the product `name` wherever a message names SolidCraft, in every catalog (its JSON and its
-/// table of numbered texts) and in [`branded`] text. Once per process, before the first message is
-/// read (a catalog read earlier keeps the name it was read with). False when a product was already
-/// named.
-pub fn set_product_name(name: &str) -> bool {
-    PRODUCT.set(name.trim().to_string()).is_ok()
-}
-
-/// The product the messages name: SolidCraft, or the one a host named.
-pub fn product_name() -> &'static str {
-    PRODUCT.get().map_or(PRODUCT_NAME, String::as_str)
-}
-
-/// `text` naming the product as the messages do: SolidCraft replaced by the name a host gave,
-/// unchanged otherwise. For text that is not a catalog message (engine errors, copied text).
-pub fn branded(text: &str) -> Cow<'_, str> {
-    match PRODUCT.get() {
-        Some(name) if name != PRODUCT_NAME && text.contains(PRODUCT_NAME) => Cow::Owned(text.replace(PRODUCT_NAME, name)),
-        _ => Cow::Borrowed(text),
-    }
-}
-
-/// True when a host named another product than SolidCraft.
-fn renamed() -> bool {
-    PRODUCT.get().is_some_and(|name| name != PRODUCT_NAME)
-}
-
-fn parse(catalog: &Catalog) -> Messages {
-    serde_json::from_str(if catalog.source.is_empty() { "{}" } else { catalog.source }).unwrap_or_else(|error| {
-        log::error!("invalid embedded {} message catalog: {error}", catalog.id);
-        Messages::new()
-    })
-}
-
 /// The id of the fallback catalog.
 const ENGLISH_ID: &str = "en";
 
 /// The English shared catalogue as JSON (`locales/en.json`): the messages the shared crates own.
 /// A shared crate's tests read it to check that the ids the crate names are in it.
 pub const SHARED_ENGLISH: &str = include_str!("../locales/en.json");
+
+/// Every shared catalogue as JSON, `(language id, {"id": "text", …})`, sorted by language id: the
+/// messages the shared crates own (the words of the kit's Preferences window and pages), one entry
+/// per file of `locales/`. A host merges each into its own catalogue for that language, so it has
+/// the kit's words in every language the kit has them without reading files at build time. An id
+/// is in a host's catalogue or here, never both. Only what a host names is linked into it.
+pub const SHARED: &[(&str, &str)] = &[
+    ("ar", include_str!("../locales/ar.json")),
+    ("bg", include_str!("../locales/bg.json")),
+    ("bs", include_str!("../locales/bs.json")),
+    ("ca", include_str!("../locales/ca.json")),
+    ("cs", include_str!("../locales/cs.json")),
+    ("da", include_str!("../locales/da.json")),
+    ("de", include_str!("../locales/de.json")),
+    ("en", SHARED_ENGLISH),
+    ("en-GB", include_str!("../locales/en-GB.json")),
+    ("es", include_str!("../locales/es.json")),
+    ("fi", include_str!("../locales/fi.json")),
+    ("fr", include_str!("../locales/fr.json")),
+    ("gl", include_str!("../locales/gl.json")),
+    ("he", include_str!("../locales/he.json")),
+    ("hr", include_str!("../locales/hr.json")),
+    ("hu", include_str!("../locales/hu.json")),
+    ("id", include_str!("../locales/id.json")),
+    ("it", include_str!("../locales/it.json")),
+    ("ja", include_str!("../locales/ja.json")),
+    ("ka", include_str!("../locales/ka.json")),
+    ("ko", include_str!("../locales/ko.json")),
+    ("lo", include_str!("../locales/lo.json")),
+    ("lv", include_str!("../locales/lv.json")),
+    ("ms", include_str!("../locales/ms.json")),
+    ("nb", include_str!("../locales/nb.json")),
+    ("nl", include_str!("../locales/nl.json")),
+    ("pl", include_str!("../locales/pl.json")),
+    ("pt-BR", include_str!("../locales/pt-BR.json")),
+    ("pt-PT", include_str!("../locales/pt-PT.json")),
+    ("ro", include_str!("../locales/ro.json")),
+    ("ru", include_str!("../locales/ru.json")),
+    ("sr", include_str!("../locales/sr.json")),
+    ("sv", include_str!("../locales/sv.json")),
+    ("tr", include_str!("../locales/tr.json")),
+    ("uk", include_str!("../locales/uk.json")),
+    ("vi", include_str!("../locales/vi.json")),
+    ("zh", include_str!("../locales/zh.json")),
+    ("zh-TW", include_str!("../locales/zh-TW.json")),
+];
+
+/// The shared catalogue for `language` as JSON (see [`SHARED`]), or `None` when the shared crates
+/// have no messages in that language.
+pub fn shared_catalogue(language: &str) -> Option<&'static str> {
+    SHARED.iter().find(|(id, _)| *id == language).map(|(_, json)| *json)
+}
+
+/// The shared messages for `language` merged into `messages`, which keeps its own text for an id
+/// it already has. Returns the ids both had: a host's catalogue and the shared one should hold
+/// each id once, so a host's test can check the list is empty. An invalid shared catalogue (which
+/// this crate's tests rule out) adds nothing.
+pub fn merge_shared(language: &str, messages: &mut Messages) -> Vec<String> {
+    let shared: Messages = shared_catalogue(language).and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
+    let mut both = Vec::new();
+    for (id, text) in shared {
+        match messages.entry(id) {
+            std::collections::btree_map::Entry::Occupied(kept) => both.push(kept.key().clone()),
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(text);
+            }
+        }
+    }
+    both
+}
 
 /// One language's messages, parsed from JSON (`{"id": "text", …}`) the first time they are read.
 pub struct Catalog {
@@ -83,8 +110,6 @@ pub struct Catalog {
     /// [`Self::packed_table`] inflated, the first time it is read.
     table: OnceLock<Vec<u8>>,
     messages: OnceLock<Messages>,
-    /// The messages as written, when a host named another product ([`set_product_name`]).
-    written: OnceLock<Messages>,
     /// The messages in display order, for a catalog with right-to-left text (see [`bidi`]).
     shown: OnceLock<Option<Messages>>,
     /// English text → the ids with that text, for resolving a source label (see [`Locale::label`]).
@@ -104,7 +129,6 @@ impl Catalog {
             packed_table: &[],
             table: OnceLock::new(),
             messages: OnceLock::new(),
-            written: OnceLock::new(),
             shown: OnceLock::new(),
             label_ids: OnceLock::new(),
             ids: OnceLock::new(),
@@ -126,7 +150,6 @@ impl Catalog {
             packed_table,
             table: OnceLock::new(),
             messages: OnceLock::new(),
-            written: OnceLock::new(),
             shown: OnceLock::new(),
             label_ids: OnceLock::new(),
             ids: OnceLock::new(),
@@ -134,18 +157,16 @@ impl Catalog {
         }
     }
 
-    /// The messages in reading order, as the catalog holds them, naming the product a host named
-    /// ([`set_product_name`]). An invalid catalog is logged and reads as empty.
+    /// The messages in reading order, as the catalog holds them. An invalid catalog is logged and
+    /// reads as empty.
     pub fn messages(&'static self) -> &'static Messages {
-        self.messages.get_or_init(|| {
-            let messages = parse(self);
-            if renamed() { messages.into_iter().map(|(id, text)| (id, branded(&text).into_owned())).collect() } else { messages }
+        self.messages.get_or_init(|| match serde_json::from_str(if self.source.is_empty() { "{}" } else { self.source }) {
+            Ok(messages) => messages,
+            Err(error) => {
+                log::error!("invalid embedded {} message catalog: {error}", self.id);
+                Messages::new()
+            }
         })
-    }
-
-    /// The messages as written: the source labels in code are SolidCraft's own words.
-    fn written(&'static self) -> &'static Messages {
-        if renamed() { self.written.get_or_init(|| parse(self)) } else { self.messages() }
     }
 
     /// The messages as egui must be given them: right-to-left lines in display order, since egui
@@ -171,7 +192,7 @@ impl Catalog {
         self.label_ids.get_or_init(|| {
             let mut ids: BTreeMap<_, Vec<_>> = BTreeMap::new();
             let labels =
-                self.written().iter().filter(|(id, text)| !text.contains('{') && !READ_BY_ID_ONLY.iter().any(|prefix| id.starts_with(prefix)));
+                self.messages().iter().filter(|(id, text)| !text.contains('{') && !READ_BY_ID_ONLY.iter().any(|prefix| id.starts_with(prefix)));
             for (id, text) in labels {
                 ids.entry(text.as_str()).or_default().push(id.as_str());
             }
@@ -199,8 +220,6 @@ impl Catalog {
             }
             let mut table = Vec::new();
             match std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(self.packed_table), &mut table) {
-                // a host's product name in every text, once, as the JSON's messages have it
-                Ok(_) if renamed() => numbered::map_texts(&table, |text| branded(text).into_owned()).unwrap_or(table),
                 Ok(_) => table,
                 Err(error) => {
                     log::error!("invalid packed {} message table: {error}", self.id);
@@ -454,8 +473,7 @@ impl Locale {
     /// own, an id that is no command's and a language without the own entry are translated
     /// as any label is ([`Self::label`]).
     pub fn command<'a>(self, id: &str, label: &'a str) -> &'a str {
-        // `label` is the code's own English, SolidCraft's words
-        let english = english().written();
+        let english = english().messages();
         for key in [format!("cmd.{id}"), format!("cmd.{}", id.replace('.', "_"))] {
             if english.get(&key).is_some_and(|text| text == label) {
                 if let Some(text) = self.own(&key) {
@@ -651,6 +669,14 @@ pub fn each_english_message(mut f: impl FnMut(&str, &str)) {
 
 pub fn format(id: &str, args: &[(&str, &str)]) -> String {
     locale().format(id, args)
+}
+
+/// Format a shared message in the current language, with embedded English for headless hosts.
+pub fn format_with_shared_english(id: &str, args: &[(&str, &str)]) -> String {
+    static SHARED: Catalog = Catalog::new(ENGLISH_ID, "English", SHARED_ENGLISH);
+    let text = tr_by_id(id);
+    let template = if text == id { SHARED.messages().get(id).map_or(id, String::as_str) } else { text };
+    interpolate(template, args)
 }
 
 #[cfg(test)]
@@ -857,5 +883,43 @@ mod tests {
         each_english_message(|id, _| ids.push(id.to_string()));
         assert!(ids.iter().any(|id| id == "ui.cancel"));
         assert_eq!(ids.len(), ENGLISH.messages().len());
+    }
+
+    /// `SHARED` lists every file of `locales/` once, sorted, each a catalogue of texts, so a host
+    /// merging it misses no language the shared crates have.
+    #[test]
+    fn shared_lists_every_shared_catalogue() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.path().file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).map(str::to_owned))
+            .collect();
+        files.sort();
+        let listed: Vec<String> = SHARED.iter().map(|(id, _)| (*id).to_owned()).collect();
+        let mut sorted = listed.clone();
+        sorted.sort();
+        assert_eq!(listed, sorted, "SHARED is sorted by language id");
+        assert_eq!(listed, files, "SHARED lists every file of locales/ and only those");
+        for (id, json) in SHARED {
+            let messages: Messages = serde_json::from_str(json).unwrap_or_else(|e| panic!("locales/{id}.json: {e}"));
+            assert!(!messages.is_empty(), "locales/{id}.json has messages");
+            assert_eq!(std::fs::read_to_string(dir.join(format!("{id}.json"))).unwrap().replace("\r\n", "\n"), json.replace("\r\n", "\n"));
+        }
+        assert_eq!(shared_catalogue("en"), Some(SHARED_ENGLISH));
+        assert_eq!(shared_catalogue("xx"), None);
+    }
+
+    /// Merging keeps the host's own text for an id both have, and names it.
+    #[test]
+    fn merge_shared_adds_the_shared_messages_and_names_the_repeats() {
+        let english: Messages = serde_json::from_str(SHARED_ENGLISH).unwrap();
+        let (repeated, _) = english.iter().next().unwrap();
+        let mut host = Messages::from([(repeated.clone(), "the host's".to_owned()), ("host.own".to_owned(), "Own".to_owned())]);
+        assert_eq!(merge_shared("en", &mut host), vec![repeated.clone()]);
+        assert_eq!(host[repeated], "the host's");
+        assert_eq!(host.len(), english.len() + 1);
+        let mut none = Messages::new();
+        assert!(merge_shared("xx", &mut none).is_empty() && none.is_empty());
     }
 }
