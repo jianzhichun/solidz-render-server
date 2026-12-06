@@ -1,9 +1,10 @@
-# Build the render-server (apps/solidcraft-render-server) for macOS (Apple silicon) and Windows (x64) on GitHub-hosted runners.
+# Build the render-server (apps/solidcraft-render-server) for macOS (Apple silicon), Windows (x64) and Linux (x64) on GitHub-hosted runners.
 # Runs on pushes to main or by hand (artifacts only), and on a pushed tag render-server-v<version>, which also publishes a
 # GitHub Release. <version> is the SolidCraft version the program is built from, optionally with a build number:
 # render-server-v0.44.1, render-server-v0.44.1-2. The binary must report that SolidCraft version or nothing is released.
 # Release assets (stable names; each archive holds one folder with the binary, <binary>.sha256 and the licence files):
 #   solidcraft-render-server-<version>-macos-arm64.tar.gz
+#   solidcraft-render-server-<version>-linux-x64.tar.gz
 #   solidcraft-render-server-<version>-windows-x64.zip
 #   SHA256SUMS.txt
 name: solidz-render-server
@@ -25,6 +26,9 @@ jobs:
       matrix:
         include:
           - { os: macos-15, target: macos-arm64, jobs: 3, exe: '', licences: true }
+          # Linux has no GPU on the runners either: the smoke draws with Mesa's software Vulkan (lavapipe), the same
+          # adapter the product's Linux seats have. glibc 2.39 (noble) is what the seat runs.
+          - { os: ubuntu-24.04, target: linux-x64, jobs: 4, exe: '', licences: true, linux: true }
           - { os: windows-2025, target: windows-x64, jobs: 4, exe: '.exe', licences: false }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
@@ -40,6 +44,13 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - uses: actions/checkout@v4
+      - name: software Vulkan (Linux smoke)
+        if: matrix.linux
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers
+          ls /usr/share/vulkan/icd.d/
       - name: machine
         shell: bash
         run: |
@@ -89,7 +100,9 @@ jobs:
         run: |
           BIN=target/release/solidcraft-render-server${{ matrix.exe }}
           adapter=$([ -n "${{ matrix.exe }}" ] && echo software || echo auto)
-          "$BIN" --snapshot smoke-out --frames 1 --size 640x400 --adapter "$adapter" > smoke.log 2>&1 || { echo "exit $?"; cat smoke.log; exit 1; }
+          envs=()
+          if [ -n "${{ matrix.linux }}" ]; then envs=(VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json); fi
+          env "${envs[@]}" "$BIN" --snapshot smoke-out --frames 1 --size 640x400 --adapter "$adapter" > smoke.log 2>&1 || { echo "exit $?"; cat smoke.log; exit 1; }
           ls smoke-out | grep -q '^frame-0001.png$' || { echo "no frame written"; cat smoke.log; exit 1; }
           echo "one frame drawn with --adapter $adapter"; grep -i -E 'adapter|backend|graphics' smoke.log | head -3 || true
       - name: archive
@@ -156,14 +169,14 @@ jobs:
         run: |
           cd dist
           version=${TAG#render-server-v}
-          files=("solidcraft-render-server-$version-macos-arm64.tar.gz" "solidcraft-render-server-$version-windows-x64.zip")
+          files=("solidcraft-render-server-$version-macos-arm64.tar.gz" "solidcraft-render-server-$version-linux-x64.tar.gz" "solidcraft-render-server-$version-windows-x64.zip")
           for f in "${files[@]}"; do [ -s "$f" ] || { echo "missing $f"; ls -l; exit 1; }; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
             echo "solidcraft-render-server $version, built from $GITHUB_SHA by run $GITHUB_RUN_ID."
             echo
-            echo "Targets: macOS on Apple silicon (arm64), Windows x64. Each archive holds the binary, its sha256 and the licence files"
+            echo "Targets: macOS on Apple silicon (arm64), Linux x64 (software Vulkan: llvmpipe), Windows x64. Each archive holds the binary, its sha256 and the licence files"
             echo "(LICENSE-MIT, LICENSE-APACHE, LICENSE-BRAND, NOTICE, NOTICE-render-server, THIRD-PARTY-LICENSES.txt)."
           } > notes.md
           gh release create "$TAG" "${files[@]}" SHA256SUMS.txt -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md
