@@ -4,8 +4,9 @@
 //! draft in the person's browser, where they review and file it. The app answers with the report's
 //! status, which `diagnostics.report_issue_status` reads.
 //!
-//! The person's design and crash dumps are theirs to share: an agent's request for them shows the
-//! report dialog with those boxes for the person to tick, and never sends them on its own.
+//! The person's design and crash dumps are theirs to share: an agent never sends them on its own.
+//! The design goes when the person left the report dialog's model box ticked (their saved choice);
+//! otherwise a request for it, or for the crash dump, shows the report dialog for them to tick.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -46,23 +47,6 @@ pub fn attach_host() {
 
 pub fn host_attached() -> bool {
     HOST.load(Ordering::SeqCst)
-}
-
-/// Why this process files no report at all (a host that embeds SolidCraft takes problem reports
-/// its own way); `None`: reports go to the app as usual.
-static REFUSED: Mutex<Option<String>> = Mutex::new(None);
-
-/// Refuse every report in this process with `reason` (`None`: stop refusing). The command then
-/// refuses before anything is gathered or queued, whatever app is attached.
-pub fn refuse(reason: Option<&str>) {
-    if let Ok(mut r) = REFUSED.lock() {
-        *r = reason.map(str::to_string);
-    }
-}
-
-/// The reason reports are refused here, if they are.
-pub fn refusal() -> Option<String> {
-    REFUSED.lock().ok().and_then(|r| r.clone())
 }
 
 /// Queue a request; its id.
