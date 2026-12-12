@@ -6238,12 +6238,15 @@ pub(crate) fn error_rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog
                         .with_help(tr!("ui.copy_details_tip")),
                 );
             }
-            if !matches!(plain, Some(FilletRefusal::InField)) {
+            // The embedding host's read-only refusal (an expired licence): the host's reason, nothing to report
+            if !matches!(plain, Some(FilletRefusal::InField)) && !held_read_only(&error) {
                 if repair_operand.is_some() {
                     let enabled = solidcraft_engine_app::find_command(crate::refused_part::REPAIR).is_some_and(|c| c.info(&app.session).enabled);
                     fields.push(Field::action("repair_part", tr!("refused.repair"), enabled, &mut repair).target("dialog:repair_part"));
                 }
-                fields.push(Field::action("issue", "Create Issue…", true, &mut report).target("dialog:create_issue"));
+                if crate::brand::own_report_flow() {
+                    fields.push(Field::action("issue", "Create Issue…", true, &mut report).target("dialog:create_issue"));
+                }
             }
             let rect = render_region(ui, fields);
             if copy {
@@ -6280,6 +6283,18 @@ pub(crate) fn error_rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog
             ui.data_mut(|m| m.insert_temp(shown_id, error));
         }
     }
+}
+
+/// The embedding host's read-only refusal ([`solidcraft_engine::read_only`], an expired licence)
+/// of any command the dialog ran: the host's reason, nothing to report.
+fn held_read_only(error: &str) -> bool {
+    solidcraft_engine::read_only::reason().is_some_and(|why| refused_for(error, &why))
+}
+
+/// `error` is a command's refusal in this context (`EngineError::Disabled`) for `why`.
+fn refused_for(error: &str, why: &str) -> bool {
+    let id = error.strip_prefix('`').and_then(|rest| rest.split_once('`')).map(|(id, _)| id);
+    id.is_some_and(|id| error == solidcraft_engine::EngineError::Disabled(id.to_string(), why.to_string()).to_string())
 }
 
 /// How the Fillet dialog shows a kernel refusal ([`fillet_plain_error`]).
