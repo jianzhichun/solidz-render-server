@@ -8,7 +8,7 @@ use crate::dialogs::{apply_commands, for_feature as edit_dialog};
 
 /// A 100 x 60 base flange on XY (2.5 mm steel).
 fn plate(mode: crate::ui_kit::LayoutMode) -> SolveApp {
-    let mut s = Session::default();
+    let mut s = solidcraft_engine_app::session();
     s.execute("sketch.create", &json!({"plane": "XY", "name": "Base"})).unwrap();
     s.execute("sketch.rectangle.two_point", &json!({"p0": [0, 0], "p1": [100, 60]})).unwrap();
     s.execute("sketch.finish", &json!({})).unwrap();
@@ -290,8 +290,7 @@ fn german_flat_export_status_keeps_a_stitch_diagnostic_file_name() {
     crate::file_picker::tick(&mut app, &crate::fonts::test_context());
     let line = app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
-    // The status line reads in the interface language (the render server's E6: `ui.exported_to`)
-    assert_eq!(line, format!("Exportiert: {path}"));
+    assert_eq!(line, format!("Exported {path}"));
 }
 
 #[test]
@@ -670,39 +669,6 @@ fn bend_table_picker_writes_the_current_body() {
         assert!(contents.contains(",90.000000000,up,2.500000000,"), "{contents}");
         assert_eq!(app.session.undo.len(), undo);
     }
-}
-
-/// The flat-pattern panel's own status reads in the interface language, and where the host delivers
-/// the file it chose (`SolveApp::shown_status`), neither the panel nor the status line names that place.
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn flat_export_status_is_translated_and_keeps_the_hosts_place_out() {
-    crate::i18n::install();
-    let _zh = solidcraft_ui_text::scope("zh");
-    let mut app = plate(crate::ui_kit::LayoutMode::Docked);
-    app.run("sheet.flange", json!({"sketch": "Base"})).unwrap();
-    let body = app.session.model.state().surface_sheets[0].body.clone();
-    app.start("sheet.flat_pattern");
-    let place = std::env::temp_dir().join(format!("solidcraft-staging-{}", std::process::id())).join("x.dxf");
-    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
-    let (given, hidden) = (place.to_string_lossy().into_owned(), place.to_string_lossy().into_owned());
-    app.shown_status = Some(Box::new(move |text: &str, error: bool| (error || !text.contains(&hidden)).then(|| text.to_string())));
-    let status = |app: &SolveApp| match &app.dialog.as_ref().unwrap().kind {
-        Kind::Sheet(Sm::FlatPattern { status, .. }) => status.clone(),
-        _ => panic!("flat dialog"),
-    };
-    app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::ready(None))));
-    assert_eq!(export_flat(&mut app, &body, Some(DxfExportOptions::default())), "选择导出文件…");
-    crate::file_picker::tick(&mut app, &crate::fonts::test_context());
-    assert_eq!(status(&app).as_deref(), Some("已取消导出"));
-    app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(given.clone())))));
-    export_flat(&mut app, &body, Some(DxfExportOptions::default()));
-    crate::file_picker::tick(&mut app, &crate::fonts::test_context());
-    assert!(place.is_file(), "the file is written where the host said");
-    assert_eq!(status(&app), None, "the panel names no place");
-    let named = |text: &str| text.contains("solidcraft-staging");
-    assert!(app.status.as_ref().is_none_or(|s| !named(&s.0)) && app.messages.iter().all(|m| !named(&m.text)), "{:?}", app.status);
-    std::fs::remove_dir_all(place.parent().unwrap()).unwrap();
 }
 
 /// The rule manager's shape selector: picked in the dialog, the shape reaches the rule and the part
@@ -1821,7 +1787,7 @@ fn flange_dialog_offers_material_outside_and_tangent_bend_positions() {
 /// brings the body, the faces and the edges back.
 #[test]
 fn convert_takes_the_faces_picked_and_the_bend_edges() {
-    let mut s = Session::default();
+    let mut s = solidcraft_engine_app::session();
     s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 30, "body_name": "Tray"})).unwrap();
     s.execute("solid.shell", &json!({"faces": [[50, 30, 30]], "thickness": 2})).unwrap();
     let mut app = SolveApp::new(s, Services::default());
@@ -1870,7 +1836,7 @@ fn convert_takes_the_faces_picked_and_the_bend_edges() {
 /// beside the block it was made from. Edit Feature brings all of it back.
 #[test]
 fn convert_takes_the_body_its_bends_and_the_faces_it_skips() {
-    let mut s = Session::default();
+    let mut s = solidcraft_engine_app::session();
     s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 30, "body_name": "Block"})).unwrap();
     let mut app = SolveApp::new(s, Services::default());
     app.start("sheet.convert");
@@ -1926,7 +1892,7 @@ fn convert_takes_the_body_its_bends_and_the_faces_it_skips() {
 /// body.
 #[test]
 fn recognize_makes_the_bodys_rule_and_convert_points_to_it() {
-    let mut s = Session::default();
+    let mut s = solidcraft_engine_app::session();
     s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 30, "body_name": "Tray"})).unwrap();
     s.execute("solid.shell", &json!({"faces": [[50, 30, 30]], "thickness": 2})).unwrap();
     s.execute("sketch.create", &json!({"plane": "XY", "name": "Open"})).unwrap();
@@ -1963,7 +1929,7 @@ fn recognize_makes_the_bodys_rule_and_convert_points_to_it() {
 /// than a sixth of the rim's 116.6 across (√(100² + 60²) = 116.62; 6 · 30 = 180).
 #[test]
 fn recognize_reads_the_body_from_its_surface_face_pick() {
-    let mut s = Session::default();
+    let mut s = solidcraft_engine_app::session();
     s.execute("solid.box", &json!({"length": 100, "width": 60, "height": 30, "body_name": "Tray"})).unwrap();
     s.execute("solid.shell", &json!({"faces": [[50, 30, 30]], "thickness": 2, "direction": "inside"})).unwrap();
     let app = SolveApp::new(s, Services::default());

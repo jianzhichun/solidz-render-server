@@ -61,8 +61,7 @@ pub fn body_is_cut(app: &SolveApp, name: &str) -> bool {
 
 /// Leave text for the system clipboard: this app's next frame writes it ([`flush`]).
 pub(crate) fn leave_text(app: &mut SolveApp, text: String) {
-    // "SolidCraft bodies: …" names the product a host named (`solidcraft_ui_text::branded`).
-    app.clipboard_text = Some(solidcraft_ui_text::branded(&text).into_owned());
+    app.clipboard_text = Some(text);
 }
 
 /// The selected sketch geometry of the active sketch.
@@ -530,7 +529,8 @@ fn sketch_point(app: &SolveApp, at: Option<Pos2>) -> Option<[f64; 2]> {
         return None;
     }
     let proj = crate::viewport::projection(app, rect);
-    let (p, _) = crate::viewport::sketch_point_at(app, &proj, at)?;
+    // Paste goes where the cursor is, not to a point-cloud sample's projection (#14352).
+    let (p, _) = crate::sketch_tools::without_cloud_snap(|| crate::viewport::sketch_point_at(app, &proj, at))?;
     Some([p.x, p.y])
 }
 
