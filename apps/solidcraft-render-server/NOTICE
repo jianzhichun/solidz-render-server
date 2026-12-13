@@ -23,7 +23,7 @@ Changes against SolidCraft v0.63.0 (apps/solidcraft-render-server/SPIKE.md lists
 - changed: crates/ui-text (a host product's name in every message, the numbered message tables included)
 - changed: crates/ui-kit (a crash report card offers SolidCraft's report button only under SolidCraft's own name)
 - changed: xtask/src/layers.rs (registers the new app), Cargo.lock (the new package),
-  THIRD-PARTY-LICENSES.txt (regenerated with cargo xtask licences for this Cargo.lock), and the messages in
+  THIRD-PARTY-LICENSES.txt (supplemented from Cargo.lock and verified crate archives), and the messages in
   assets/locales/pending/command-refusals-and-export-status.json and
   assets/locales/pending/embedded-import-export.json
 

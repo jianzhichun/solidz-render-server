@@ -22119,3 +22119,75 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+SolidCraft 0.63.0 render server dependency updates
+
+The following locked versions supersede earlier entries for these crates.
+Apache-2.0 terms are included in LICENSE-APACHE.
+
+cadmpeg-codec-freecad 0.7.3  (Apache-2.0)
+cadmpeg-codec-iges 0.7.3  (Apache-2.0)
+cadmpeg-codec-rhino 0.7.3  (Apache-2.0)
+cadmpeg-codec-step 0.7.3  (Apache-2.0)
+cadmpeg-codec-usd 0.7.3  (Apache-2.0)
+cadmpeg-container 0.7.3  (Apache-2.0)
+cadmpeg-core 0.7.3  (Apache-2.0)
+cadmpeg-derive 0.7.3  (Apache-2.0)
+cadmpeg-ir 0.7.3  (Apache-2.0)
+cadmpeg-measure 0.7.3  (Apache-2.0)
+cadmpeg-registry 0.7.3  (Apache-2.0)
+cadmpeg-tessellate 0.7.3  (Apache-2.0)
+serde 1.0.230  (MIT OR Apache-2.0)
+serde_core 1.0.230  (MIT OR Apache-2.0)
+serde_derive 1.0.230  (MIT OR Apache-2.0)
+xmlparser 0.13.6  (MIT/Apache-2.0)
+
+serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+xmlparser 0.13.6
+
+The MIT License (MIT)
+
+Copyright (c) 2018 Reizner Evgeniy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
