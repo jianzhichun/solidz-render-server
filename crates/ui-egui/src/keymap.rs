@@ -49,6 +49,10 @@ pub const RESERVED: &[&str] = &[
     "Ctrl+Right",
     "Ctrl+Up",
     "Ctrl+Down",
+    "Alt+Left",
+    "Alt+Right",
+    "Alt+Shift+Left",
+    "Alt+Shift+Right",
     "Ctrl+8",
     // Keyboard zoom (`navigation::view_key`, #717).
     "PageUp",
@@ -463,10 +467,6 @@ pub fn keys(app: &SolveApp, id: &str) -> Vec<String> {
 }
 
 fn keys_with(keymap: &Keymap, preferences: &crate::prefs::Prefs, id: &str) -> Vec<String> {
-    // A command the host refuses has no key (`brand::refuse_commands`).
-    if crate::brand::refused(id).is_some() {
-        return Vec::new();
-    }
     match keymap.custom.get(id) {
         Some(keys) => keys.clone(),
         None => base_keys_with(keymap, preferences, id).into_iter().map(str::to_string).collect(),
@@ -523,9 +523,6 @@ pub(crate) fn drag_zoom_held(app: &SolveApp, input: &egui::InputState) -> bool {
 
 /// Use the spec already available when walking the command list.
 fn keys_for_spec<'a>(app: &'a SolveApp, command: &CommandSpec) -> Vec<&'a str> {
-    if crate::brand::refused(command.id).is_some() {
-        return Vec::new();
-    }
     match app.keymap.custom.get(command.id) {
         Some(keys) => keys.iter().map(String::as_str).collect(),
         None => match crate::keyboard_profiles::chosen(app).and_then(|p| p.keys_of(app, command.id)) {
@@ -658,6 +655,10 @@ pub fn press(app: &mut SolveApp, key: &str, repeat: bool) {
     if keeps_old_show_hide(app, key) {
         app.start("ui.toggle_visibility");
     } else if let Some(id) = command_for(app, key) {
+        // Undo while a spline is being placed takes its last point back, on any of its keys.
+        if id == "edit.undo" && crate::tools::undo_spline_point(app) {
+            return;
+        }
         if matches!(id, crate::brush_3d::COMMAND | crate::brush_3d::ERASE) {
             if !repeat {
                 app.start(id);
@@ -1065,16 +1066,7 @@ pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
             return;
         }
         let count = commands.len();
-        // Keep registry order within each real registry group; no command is lost because it
-        // has no ribbon placement. Such commands use their registry id's namespace.
-        let mut groups: Vec<(String, Vec<_>)> = Vec::new();
-        for (c, keys, label, group) in commands {
-            if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == &group) {
-                rows.push((c, keys, label));
-            } else {
-                groups.push((group, vec![(c, keys, label)]));
-            }
-        }
+        let groups = shortcut_groups(commands);
         let shortcut_title = tr!(app, "prefs.shortcuts").to_string();
         let mut paint = |ui: &mut egui::Ui| {
             if filtering {
@@ -1194,7 +1186,7 @@ pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some((id, "reset")) => reset(app, Some(&id)),
         Some((_, "export")) => {
             let text = crate::toolbar_custom::export(app).to_string();
-            app.pick_save(&format!("{} shortcuts.json", solidcraft_ui_text::product_name()), &["json"], move |app, path| {
+            app.pick_save("SolidCraft shortcuts.json", &["json"], move |app, path| {
                 if let Some(path) = path {
                     // Through `vfs`, like every other save: the web app hands it out as a download.
                     app.keymap.message = solidcraft_engine::io::vfs::write(&path, text.as_bytes()).err().map(|e| format!("export: {e}"));
@@ -1235,6 +1227,25 @@ pub(crate) fn reveal(app: &mut SolveApp) {
 fn shortcut_group(command: &CommandSpec) -> String {
     let group = if command.tab.is_empty() { command.id.split('.').next().unwrap_or(command.id) } else { command.tab };
     crate::workspace::tab_name(&group.to_uppercase())
+}
+
+/// The Shortcuts page's topics, each listing its commands by the name on the row so a command is
+/// found by reading down its topic (#11217); two rows with the same name keep command-id order.
+/// Topics keep their registry (ribbon) order. No command is lost because it has no ribbon
+/// placement: such commands use their registry id's namespace as their topic.
+fn shortcut_groups<'a, K>(commands: Vec<(&'a CommandSpec, K, &'a str, String)>) -> Vec<(String, Vec<(&'a CommandSpec, K, &'a str)>)> {
+    let mut groups: Vec<(String, Vec<_>)> = Vec::new();
+    for (c, keys, label, group) in commands {
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == &group) {
+            rows.push((c, keys, label));
+        } else {
+            groups.push((group, vec![(c, keys, label)]));
+        }
+    }
+    for (_, rows) in &mut groups {
+        rows.sort_by_cached_key(|(c, _, label)| (label.to_lowercase(), c.id));
+    }
+    groups
 }
 
 fn shortcut_search_label(command: &CommandSpec, label: &str, keys: &[&str]) -> String {
@@ -1375,8 +1386,7 @@ fn shortcut_row(app: &SolveApp, row: &mut ui_kit::TableRow<'_>, command: &Comman
 fn outcome(app: &SolveApp, ui: &mut egui::Ui) -> Option<&'static str> {
     let mut chosen = None;
     if let Some(m) = &app.keymap.message {
-        // "{key} is used by SolidCraft itself", an import's refusal: the product a host named.
-        ui_kit::text(ui, &solidcraft_ui_text::branded(m), ui_kit::Text::Report("keymap_message", true));
+        ui_kit::text(ui, m, ui_kit::Text::Report("keymap_message", true));
     }
     if let Some((id, key, _, holders)) = app.keymap.conflict.clone() {
         // Says what the one click does (#24303): the key leaves the commands that hold it and
@@ -2120,6 +2130,22 @@ mod tests {
         assert_eq!(h.app.docs.count(), 2, "an unbound Ctrl+Shift+N still makes a new design");
     }
 
+    /// Undo on a key other than Z or Y takes back the spline's last point too, not the whole spline.
+    #[test]
+    fn undo_on_any_bound_key_takes_back_the_last_spline_point() {
+        let mut h = box_harness();
+        bind(&mut h.app, "edit.undo", "Ctrl+Shift+Comma", true).unwrap();
+        h.app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+        h.frames(3);
+        h.app.start("sketch.spline.fit_point");
+        if let Some(t) = h.app.tool.as_mut() {
+            t.pts = vec![Default::default(), Default::default()];
+        }
+        h.step(&json!({"key": "Comma", "cmd": true, "shift": true})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.tool.as_ref().map(|t| t.pts.len()), Some(1));
+    }
+
     /// A key press, the text the layout typed with it, and its release, in one frame's order as
     /// winit sends them (the harness's `ui.key` puts text after a release into the next frame).
     fn typed_key(h: &mut crate::scenario::Harness, key: egui::Key, modifiers: egui::Modifiers, text: &str) {
@@ -2488,9 +2514,10 @@ mod tests {
             assert!(action.left() >= previous.right(), "{handle}: no overlap");
             previous = action;
         }
-        let commands = command_specs();
-        let first = commands.first().unwrap().id;
-        let last = commands.last().unwrap().id;
+        let rows = command_specs().into_iter().map(|c| (c, (), h.app.tr_command(c.id, c.label), shortcut_group(c))).collect();
+        let groups = shortcut_groups(rows);
+        let first = groups.first().unwrap().1.first().unwrap().0.id;
+        let last = groups.last().unwrap().1.last().unwrap().0.id;
         let handle = |id| format!("keymap:capture:{id}");
         assert!(crate::scenario::handle_at(&handle(first)).is_some());
         assert!(crate::scenario::handle_at(&handle(last)).is_none(), "off-screen cells should not be built");
@@ -2499,6 +2526,41 @@ mod tests {
         h.frames(3);
         assert!(crate::scenario::handle_at(&handle(last)).is_some(), "filtering brings the last command into view");
         assert!(crate::scenario::handle_at(&handle(first)).is_none());
+    }
+
+    /// #11217: a topic on the Shortcuts page lists its commands by the name on the row, top to
+    /// bottom, so a command is found by reading down its topic instead of the whole list.
+    #[test]
+    fn shortcut_topics_list_their_commands_by_name() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1200, "height": 1000}));
+        h.call("ui.prefs", json!({"open": "Keyboard Shortcuts"}));
+        // A topic whose registry order is not already by name, so the check measures the sort.
+        let mut topics: Vec<(String, Vec<(String, &str)>)> = Vec::new();
+        for c in command_specs() {
+            let row = (h.app.tr_command(c.id, c.label).to_lowercase(), c.id);
+            let topic = shortcut_group(c);
+            match topics.iter_mut().find(|(name, _)| *name == topic) {
+                Some((_, rows)) => rows.push(row),
+                None => topics.push((topic, vec![row])),
+            }
+        }
+        let (topic, registry) = topics.into_iter().find(|(_, rows)| !rows.is_sorted()).unwrap();
+        let mut by_name = registry.clone();
+        by_name.sort();
+        // The page's own filter keeps the topic near the top: every command of it matches its name.
+        h.app.keymap.filter = topic.clone();
+        h.frames(3);
+        let shown: Vec<_> =
+            by_name.iter().filter_map(|(_, id)| crate::scenario::handle_at(&format!("keymap:capture:{id}")).map(|at| (at.y, *id))).collect();
+        assert!(shown.len() >= 2, "{topic}: rows on screen {shown:?}");
+        assert_eq!(shown.first().unwrap().1, by_name.first().unwrap().1, "{topic}: the first name heads its topic");
+        assert!(shown.windows(2).all(|pair| pair[0].0 < pair[1].0), "{topic}: rows top to bottom by name {shown:?}");
+        // The rows on screen themselves are out of name order in the registry, so registry order
+        // would fail the check above.
+        let on_screen: Vec<_> = registry.iter().filter(|(_, id)| shown.iter().any(|(_, s)| s == id)).map(|(_, id)| *id).collect();
+        assert_ne!(on_screen, shown.iter().map(|(_, id)| *id).collect::<Vec<_>>(), "{topic}: registry order already by name on screen");
     }
 
     #[test]

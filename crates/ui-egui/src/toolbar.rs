@@ -1221,30 +1221,19 @@ pub(crate) fn download_design(app: &mut SolveApp) {
 pub(crate) fn export(app: &mut SolveApp, ext: &str) {
     match ext {
         // MJCF is saved as the usual `.xml`, which alone does not name the format.
-        "mjcf" => export_in(app, &["xml"], Some("mjcf")),
+        "mjcf" => export_as(app, "xml", Some("mjcf")),
         // SDF asks whether gravity pulls on the links first, then for the model's folder
         // (`dialogs_sdf`). The model is the assembly as a simulator moves it: a link per placement
         // and the joints between them (`kinematics`), every copy of a sub-assembly with its own.
         "sdf" => crate::dialogs_sdf::open(app),
-        _ => export_in(app, &[ext], None),
+        _ => export_as(app, ext, None),
     }
 }
-
-/// The extensions `file.export` writes, the first one offered.
-pub(crate) const EXPORT_EXTENSIONS: &[&str] = &["step", "stp", "igs", "stl", "3mf", "obj", "glb", "usd", "usda", "usdc", "usdz"];
 
 /// Each format's own export command, started from its key, command search or the File menu,
 /// does what that File › Export item does: STEP, OBJ and URDF ask where to save, STL and 3MF
 /// open the mesh dialog with the format chosen. `false`: `id` is no such command.
 pub(crate) fn start_export(app: &mut SolveApp, id: &str) -> bool {
-    // Export itself (command search) asks where to save and in which format, as the browser's
-    // Export… does; run as it was, it only said that `path` is required.
-    if id == "file.export" {
-        if FileAction::Export("step").enabled(app) {
-            export_in(app, EXPORT_EXTENSIONS, None);
-        }
-        return true;
-    }
     if id == "file.export_urdf_options" {
         if FileAction::Export("urdf").enabled(app) {
             crate::dialogs_urdf::open(app);
@@ -1285,14 +1274,13 @@ pub(crate) fn with_export_writer(app: &SolveApp, name: &str, params: &mut Value)
 }
 
 /// Export to a file with extension `ext`, in `format` when the extension alone doesn't name it.
-/// Export to a file with one of `exts` (the first offered).
-fn export_in(app: &mut SolveApp, exts: &[&str], format: Option<&str>) {
+fn export_as(app: &mut SolveApp, ext: &str, format: Option<&str>) {
     let body = crate::export_name::first_body(app);
-    let name = format!("{}.{}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name), exts[0]);
+    let name = format!("{}.{ext}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name));
     let format = format.map(str::to_string);
     // OpenUSD: the extension chosen picks binary (`.usd`, `.usdc`), text (`.usda`) or a package
     // (`.usdz`).
-    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { exts };
+    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { std::slice::from_ref(&ext) };
     app.pick_save(&name, exts, move |app, path| {
         let Some(path) = path else { return };
         let mut params = json!({"path": path});
@@ -1324,11 +1312,11 @@ pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value) {
         app.messages.push(&text, false, crate::now_ms());
     }
     let shown = crate::display_user_path(path);
-    let mut line = solidcraft_ui_text::format("ui.exported_to", &[("path", shown)]);
-    if let Some(first) = warnings.first() {
-        line.push_str(&format!(" with {} warning(s): {}", warnings.len(), crate::i18n::tr_diagnostic(first)));
-    }
-
+    let mut line = if let Some(first) = warnings.first() {
+        tr!(language, "ui.exported_with_warnings", path = &shown, count = &warnings.len().to_string(), warning = &language.diagnostic(first))
+    } else {
+        format!("Exported {shown}")
+    };
     let skipped = listed("skipped");
     if !skipped.is_empty() {
         line.push_str(&tr!(language, "ui.exported_skipped", items = &skipped.join(", ")));
@@ -1432,6 +1420,12 @@ fn paint_persistent_ribbon(app: &SolveApp, ui: &egui::Ui, paints: Vec<Persistent
     }
 }
 
+/// A ribbon tab's name wherever the tab is named (its tab, the toolbar's menu, Preferences): the
+/// name the person gave it in Customize Toolbar's saved settings, else its own [`ribbon_label`].
+pub(crate) fn tab_title(app: &SolveApp, tab: &str) -> String {
+    app.toolbar_custom.tab_names.get(tab).cloned().unwrap_or_else(|| ribbon_label(app, tab))
+}
+
 /// Ribbon headings use the translated labels, with normal word casing instead of registry caps.
 pub(crate) fn ribbon_label(app: &SolveApp, label: &str) -> String {
     let label = crate::workspace::word_cased(app.tr_label(crate::workspace::tab_label(label)));
@@ -1473,7 +1467,7 @@ pub(crate) fn builtin_ribbon_tabs(app: &SolveApp) -> Vec<&'static str> {
 fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool> {
     let t = Tokens::get();
     let ids = builtin_ribbon_tabs(app);
-    let labels: Vec<String> = ids.iter().map(|tab| ribbon_label(app, tab)).collect();
+    let labels: Vec<String> = ids.iter().map(|tab| tab_title(app, tab)).collect();
     let render = crate::render_workspace::active(app);
     // The application bar may hold the search field instead ([`HeaderLayout`]): the tabs then
     // run to the row's end.
@@ -2854,7 +2848,7 @@ pub(crate) fn menu_parts(app: &SolveApp, tab: &str, panel: &str, commands: &[&'s
 #[cfg(test)]
 fn command_menu_items(app: &SolveApp, tab: &str, panel: &str, commands: &[&'static solidcraft_engine::CommandSpec]) -> Vec<ui_kit::Item> {
     if panel == "SELECT" {
-        return selection_filter_items(app);
+        return app.selection_filter_rows(ui_kit::present::selection_filter::Placement::Ribbon);
     }
     let mut items = Vec::new();
     for part in menu_parts(app, tab, panel, commands) {
@@ -2880,7 +2874,7 @@ fn command_menu_items(app: &SolveApp, tab: &str, panel: &str, commands: &[&'stat
 impl Panel<'_> {
     fn menu_items(&self, app: &SolveApp, tab: &str, expanded: bool, visible: &[&str]) -> Vec<ui_kit::Item> {
         if self.panel == "SELECT" {
-            return selection_filter_items(app);
+            return app.selection_filter_rows(ui_kit::present::selection_filter::Placement::Ribbon);
         }
         let sets = children(self.section);
         let sets = if expanded { sets.iter().find(|n| matches!(n.kind, NodeKind::Menu { .. })).map(children).unwrap_or(sets) } else { sets };
@@ -2996,17 +2990,8 @@ fn dispatch_command_menu(app: &mut SolveApp, item: &ui_kit::Item, rect: Option<R
         crate::plugin_menu::choose(app, id);
         return;
     }
-    if let Some(mode) = item.id.strip_prefix("selection_mode:") {
-        let mode = if mode == "bodies" { solidcraft_engine::PickMode::Bodies } else { solidcraft_engine::PickMode::Parts };
-        crate::selection_mode::set(app, if app.ui.pick_mode == mode { solidcraft_engine::PickMode::Faces } else { mode });
-    } else if let Some(filter) = item.id.strip_prefix("selection_filter:") {
-        if app.ui.pick_off.iter().any(|value| value == filter) {
-            app.ui.pick_off.retain(|value| value != filter);
-        } else {
-            app.ui.pick_off.push(filter.to_owned());
-        }
-    } else if item.id == "selection_lasso" {
-        app.ui.lasso_select = !app.ui.lasso_select;
+    if let Some(activation) = &item.activation {
+        activation.post(&app.ui_runtime.post());
     } else if let Some(command) = solidcraft_engine::find_command(&item.id) {
         RibbonPlace::Menu.activate_at(app, command.id, rect);
     } else {
@@ -3275,39 +3260,6 @@ fn skip_on_ribbon(cmds: Vec<&'static solidcraft_engine::CommandSpec>, on_ribbon:
     if rest.is_empty() { cmds } else { rest }
 }
 
-fn selection_filter_items(app: &SolveApp) -> Vec<ui_kit::Item> {
-    let mut items = vec![ui_kit::Item::heading(solidcraft_ui_text::tr_label("Selection filter"))];
-    for (id, mode, label) in [
-        ("bodies", solidcraft_engine::PickMode::Bodies, app.tr_label("Select bodies (a face picks its body)")),
-        ("parts", solidcraft_engine::PickMode::Parts, tr!(app, "ui.select_components_by_face")),
-    ] {
-        let mut item = ui_kit::Item::action(&format!("selection_mode:{id}"), label, "");
-        item.checked = Some(app.ui.pick_mode == mode);
-        item.keep_open = true;
-        items.push(item);
-    }
-    for (filter, label) in [
-        ("faces", "Faces"),
-        ("edges", "Edges"),
-        ("vertices", "Vertices"),
-        ("sketch", "Sketch geometry and profiles"),
-        ("sketch_curves", "Sketch curves"),
-        ("sketch_points", "Sketch points"),
-        ("dimensions", "Sketch dimensions"),
-        ("constraints", "Sketch constraints"),
-    ] {
-        let mut item = ui_kit::Item::action(&format!("selection_filter:{filter}"), solidcraft_ui_text::tr_label(label), "");
-        item.checked = Some(!app.ui.pick_off.iter().any(|value| value == filter));
-        item.keep_open = true;
-        items.push(item);
-    }
-    let mut lasso = ui_kit::Item::action("selection_lasso", tr!(app, "ui.lasso_select"), "");
-    lasso.checked = Some(app.ui.lasso_select);
-    lasso.keep_open = true;
-    items.push(lasso);
-    items
-}
-
 #[cfg(test)]
 fn sketch_create_menu(
     app: &mut SolveApp,
@@ -3326,7 +3278,12 @@ fn sketch_create_menu(
 
 #[cfg(test)]
 pub(crate) fn selection_filter(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let output = ui_kit::Menu::items(ui, ui.scope_id().with("selection_filter"), &selection_filter_items(app), false);
+    let output = ui_kit::Menu::items(
+        ui,
+        ui.scope_id().with("selection_filter"),
+        &app.selection_filter_rows(ui_kit::present::selection_filter::Placement::Ribbon),
+        false,
+    );
     if let Some(item) = output.picked {
         dispatch_command_menu(app, &item, None);
     }
@@ -3550,7 +3507,9 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         || crate::opacity_menu::asking(app)
         || crate::hole_presets::name_prompt_open(app.dialog.as_ref())
         || crate::personal_sheet_rules::name_prompt_open(app.dialog.as_ref());
-    let inline_editor = crate::dim_view::editing();
+    // An inline editor, or a cell edit in a drawing table's window, owns the keyboard. egui takes
+    // the focus from a field when Esc arrives, so the grid's own edit is asked, not the focus.
+    let inline_editor = crate::dim_view::editing() || crate::drawing_workspace::table_window::editing(app, ctx);
     if !popup_owner
         && app.viewport_status.open_key.is_some()
         && crate::ui_kit::details_field_owned_escape(ctx)
@@ -4049,7 +4008,7 @@ mod header_report_tests {
     use super::*;
 
     #[test]
-    fn shared_select_bodies_row_tracks_and_toggles_the_mode() {
+    fn selection_filter_bodies_row_tracks_and_toggles_the_mode() {
         use solidcraft_engine::PickMode;
         let mut app = SolveApp::new(Default::default(), Default::default());
         for (from, to) in [
@@ -4059,11 +4018,46 @@ mod header_report_tests {
             (PickMode::Components, PickMode::Bodies),
         ] {
             crate::selection_mode::set(&mut app, from);
-            let item = selection_filter_items(&app).into_iter().find(|item| item.id == "selection_mode:bodies").unwrap();
+            let item = app
+                .selection_filter_rows(ui_kit::present::selection_filter::Placement::Ribbon)
+                .into_iter()
+                .find(|item| item.id == "selection_mode:bodies")
+                .unwrap();
             assert_eq!(item.checked, Some(from == PickMode::Bodies));
             dispatch_command_menu(&mut app, &item, None);
+            app.apply_module_intents(&egui::Context::default());
             assert_eq!(app.ui.pick_mode, to);
         }
+    }
+
+    #[test]
+    fn selection_filter_ribbon_change_updates_the_navigation_flyout() {
+        use crate::ui_intent::{ModuleId, TestHost};
+        use ui_kit::present::selection_filter::Placement;
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        let ribbon_row =
+            |app: &SolveApp| command_menu_items(app, "MODEL", "SELECT", &[]).into_iter().find(|row| row.id == "selection_filter:edges").unwrap();
+        let ribbon = ribbon_row(&h.app);
+        assert_eq!(ribbon.checked, Some(true));
+        dispatch_command_menu(&mut h.app, &ribbon, None);
+        let mut runtime = std::mem::take(&mut h.app.ui_runtime);
+        runtime.visible.insert(ModuleId::new("selection_filter").unwrap());
+        let mut host = TestHost::default();
+        assert_eq!(runtime.frame(&mut h.app, &mut host).handled, 1);
+        runtime.visible.remove("selection_filter");
+        h.app.ui_runtime = runtime;
+
+        let flyout = h.app.selection_filter_rows(Placement::Navigation).into_iter().find(|row| row.id == "pick_filters").unwrap();
+        let edges = flyout.children.iter().find(|row| row.id == "filter:edges").unwrap();
+        assert_eq!(edges.activation, ribbon.activation);
+        assert_eq!(edges.checked, Some(false));
+        assert_eq!(flyout.shortcut, solidcraft_ui_text::format("navbar.filters_off", &[("count", "1")]));
+        h.frames(2);
+        for handle in ["nav:slot:selection_mode", "nav:selection:pick_filters", "nav:filter:edges"] {
+            h.step(&json!({"click":{"handle":handle}})).unwrap();
+        }
+        assert_eq!(ribbon_row(&h.app).checked, Some(true));
     }
 
     #[test]
