@@ -61,8 +61,7 @@ pub fn body_is_cut(app: &SolveApp, name: &str) -> bool {
 
 /// Leave text for the system clipboard: this app's next frame writes it ([`flush`]).
 pub(crate) fn leave_text(app: &mut SolveApp, text: String) {
-    // "SolidCraft bodies: …" names the product a host named (`solidcraft_ui_text::branded`).
-    app.clipboard_text = Some(solidcraft_ui_text::branded(&text).into_owned());
+    app.clipboard_text = Some(text);
 }
 
 /// The selected sketch geometry of the active sketch.
@@ -207,7 +206,13 @@ pub fn pasting_bodies(app: &SolveApp) -> bool {
 /// [`paste_into`], then what was pasted into `group` of the component's `folder`: a group's menu
 /// pastes into the group (the pasted bodies, which a body paste leaves selected, or the pasted
 /// sketches).
-pub fn paste_into_group(app: &mut SolveApp, at: Option<Pos2>, into: Option<(u64, Vec<u64>)>, group: Option<u64>, folder: &str) -> bool {
+pub fn paste_into_group(
+    app: &mut SolveApp,
+    at: Option<Pos2>,
+    into: Option<(u64, Vec<u64>)>,
+    group: Option<solidcraft_engine::doc::ids::ObjectId>,
+    folder: &str,
+) -> bool {
     let (Some(group), Some((component, path))) = (group, into.clone()) else { return paste_into(app, at, false, into) };
     if folder == "sketches" && pasting_features(app) {
         let Ok(out) = paste_features(app, component, path) else { return false };

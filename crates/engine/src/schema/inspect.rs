@@ -859,10 +859,12 @@ pub struct DocumentInspectResult {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TimelineFolder {
     /// The folder id, as `timeline.inspect {group}` takes it.
-    pub id: u64,
+    #[schemars(with = "u64")]
+    pub id: solidcraft_doc::ids::ObjectId,
     pub name: String,
     /// The parent folder id, or `null` at the top level.
-    pub parent: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    pub parent: Option<solidcraft_doc::ids::ObjectId>,
     /// The feature ids directly in this folder.
     pub features: Vec<u64>,
     /// The joint ids directly in this folder.
@@ -1192,6 +1194,9 @@ pub struct DocInfoResult {
     pub disk: Option<DiskStamp>,
     /// This open design's id, as `document.revision` gives it.
     pub document_id: String,
+    /// The SolidCraft version that answers this, from its running build. A plug-in records it with
+    /// what it writes, to say which SolidCraft made it.
+    pub version: String,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
