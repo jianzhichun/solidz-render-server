@@ -7,9 +7,6 @@
 //! `en` and is the fallback for a message a translation lacks. With nothing installed (or no `en`
 //! catalog among them) every id reads as itself, the language is `en` and no other language is
 //! supported.
-//!
-//! A host that carries SolidCraft inside another product names it once with [`set_product_name`]:
-//! every message then says that name where it says SolidCraft, in every language.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -23,46 +20,6 @@ pub use numbered::{Filled, Msg};
 
 /// A catalog's messages: stable id → text.
 pub type Messages = BTreeMap<String, String>;
-
-/// The product the messages name unless a host names another ([`set_product_name`]).
-pub const PRODUCT_NAME: &str = "SolidCraft";
-
-/// The product a host named, set once before the first message is read.
-static PRODUCT: OnceLock<String> = OnceLock::new();
-
-/// Name the product `name` wherever a message names SolidCraft, in every catalog (its JSON and its
-/// table of numbered texts) and in [`branded`] text. Once per process, before the first message is
-/// read (a catalog read earlier keeps the name it was read with). False when a product was already
-/// named.
-pub fn set_product_name(name: &str) -> bool {
-    PRODUCT.set(name.trim().to_string()).is_ok()
-}
-
-/// The product the messages name: SolidCraft, or the one a host named.
-pub fn product_name() -> &'static str {
-    PRODUCT.get().map_or(PRODUCT_NAME, String::as_str)
-}
-
-/// `text` naming the product as the messages do: SolidCraft replaced by the name a host gave,
-/// unchanged otherwise. For text that is not a catalog message (engine errors, copied text).
-pub fn branded(text: &str) -> Cow<'_, str> {
-    match PRODUCT.get() {
-        Some(name) if name != PRODUCT_NAME && text.contains(PRODUCT_NAME) => Cow::Owned(text.replace(PRODUCT_NAME, name)),
-        _ => Cow::Borrowed(text),
-    }
-}
-
-/// True when a host named another product than SolidCraft.
-fn renamed() -> bool {
-    PRODUCT.get().is_some_and(|name| name != PRODUCT_NAME)
-}
-
-fn parse(catalog: &Catalog) -> Messages {
-    serde_json::from_str(if catalog.source.is_empty() { "{}" } else { catalog.source }).unwrap_or_else(|error| {
-        log::error!("invalid embedded {} message catalog: {error}", catalog.id);
-        Messages::new()
-    })
-}
 
 /// The id of the fallback catalog.
 const ENGLISH_ID: &str = "en";
@@ -91,6 +48,7 @@ pub const SHARED: &[(&str, &str)] = &[
     ("fr", include_str!("../locales/fr.json")),
     ("gl", include_str!("../locales/gl.json")),
     ("he", include_str!("../locales/he.json")),
+    ("hi", include_str!("../locales/hi.json")),
     ("hr", include_str!("../locales/hr.json")),
     ("hu", include_str!("../locales/hu.json")),
     ("id", include_str!("../locales/id.json")),
@@ -153,8 +111,6 @@ pub struct Catalog {
     /// [`Self::packed_table`] inflated, the first time it is read.
     table: OnceLock<Vec<u8>>,
     messages: OnceLock<Messages>,
-    /// The messages as written, when a host named another product ([`set_product_name`]).
-    written: OnceLock<Messages>,
     /// The messages in display order, for a catalog with right-to-left text (see [`bidi`]).
     shown: OnceLock<Option<Messages>>,
     /// English text → the ids with that text, for resolving a source label (see [`Locale::label`]).
@@ -174,7 +130,6 @@ impl Catalog {
             packed_table: &[],
             table: OnceLock::new(),
             messages: OnceLock::new(),
-            written: OnceLock::new(),
             shown: OnceLock::new(),
             label_ids: OnceLock::new(),
             ids: OnceLock::new(),
@@ -196,7 +151,6 @@ impl Catalog {
             packed_table,
             table: OnceLock::new(),
             messages: OnceLock::new(),
-            written: OnceLock::new(),
             shown: OnceLock::new(),
             label_ids: OnceLock::new(),
             ids: OnceLock::new(),
@@ -204,18 +158,16 @@ impl Catalog {
         }
     }
 
-    /// The messages in reading order, as the catalog holds them, naming the product a host named
-    /// ([`set_product_name`]). An invalid catalog is logged and reads as empty.
+    /// The messages in reading order, as the catalog holds them. An invalid catalog is logged and
+    /// reads as empty.
     pub fn messages(&'static self) -> &'static Messages {
-        self.messages.get_or_init(|| {
-            let messages = parse(self);
-            if renamed() { messages.into_iter().map(|(id, text)| (id, branded(&text).into_owned())).collect() } else { messages }
+        self.messages.get_or_init(|| match serde_json::from_str(if self.source.is_empty() { "{}" } else { self.source }) {
+            Ok(messages) => messages,
+            Err(error) => {
+                log::error!("invalid embedded {} message catalog: {error}", self.id);
+                Messages::new()
+            }
         })
-    }
-
-    /// The messages as written: the source labels in code are SolidCraft's own words.
-    fn written(&'static self) -> &'static Messages {
-        if renamed() { self.written.get_or_init(|| parse(self)) } else { self.messages() }
     }
 
     /// The messages as egui must be given them: right-to-left lines in display order, since egui
@@ -268,8 +220,6 @@ impl Catalog {
             }
             let mut table = Vec::new();
             match std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(self.packed_table), &mut table) {
-                // a host's product name in every text, once, as the JSON's messages have it
-                Ok(_) if renamed() => numbered::map_texts(&table, |text| branded(text).into_owned()).unwrap_or(table),
                 Ok(_) => table,
                 Err(error) => {
                     log::error!("invalid packed {} message table: {error}", self.id);
@@ -390,23 +340,35 @@ pub const SYSTEM: &str = "system";
 /// Serbian in Latin script, so a system set to `sr-Latn-RS` keeps the Cyrillic `sr` it always had.
 const CHOSEN_BY_HAND: &[&str] = &["sr-Latn"];
 
+/// Catalogs whose script has no bundled font in the web build yet: on `wasm32`, both system
+/// matching and lookup fall back to English so the interface never draws empty boxes.
+const NO_WEB_FONT: &[&str] = &["hi"];
+
 /// Match the system's preferred locale tags against the catalogs: the exact tag first
 /// (`zh-TW`, `pt-BR`, `en-GB`), then the tag's base language (`zh-CN` → `zh`, `de-AT` → `de`),
 /// then English. Legacy `iw` tags resolve as Hebrew (`he`), and a Chinese tag goes by its script
 /// or region instead ([`chinese_catalog`]). Tags come in the system's order of preference; the
 /// first one that matches wins.
 /// A catalog in [`CHOSEN_BY_HAND`] is never picked from the system's tags.
+/// On the web (`wasm32`), a catalog in [`NO_WEB_FONT`] is skipped so browsers stay on English.
 pub fn match_system_tags(tags: &[String]) -> &'static str {
+    match_system_tags_for(tags, cfg!(target_arch = "wasm32"))
+}
+
+fn match_system_tags_for(tags: &[String], web: bool) -> &'static str {
+    let allowed = |id: &str| !(web && NO_WEB_FONT.contains(&id));
     for tag in tags {
         let tag = normalize_legacy_id(tag.trim()).replace('_', "-");
         if let Some(catalog) = chinese_catalog(&tag) {
             return catalog;
         }
-        if let Some(catalog) = locales().iter().find(|catalog| catalog.id.eq_ignore_ascii_case(&tag) && !CHOSEN_BY_HAND.contains(&catalog.id)) {
+        if let Some(catalog) =
+            locales().iter().find(|catalog| catalog.id.eq_ignore_ascii_case(&tag) && !CHOSEN_BY_HAND.contains(&catalog.id) && allowed(catalog.id))
+        {
             return catalog.id;
         }
         let base = tag.split('-').next().unwrap_or(&tag);
-        if let Some(catalog) = locales().iter().find(|catalog| catalog.id.eq_ignore_ascii_case(base)) {
+        if let Some(catalog) = locales().iter().find(|catalog| catalog.id.eq_ignore_ascii_case(base) && allowed(catalog.id)) {
             return catalog.id;
         }
     }
@@ -470,7 +432,11 @@ impl Locale {
 
     pub fn for_language(id: &str) -> Self {
         let id = if id == SYSTEM { system_language().to_string() } else { normalize_legacy_id(id.trim()).replace('_', "-") };
-        Self(locales().iter().copied().find(|catalog| catalog.id.eq_ignore_ascii_case(&id)).unwrap_or_else(english))
+        let catalog = locales().iter().copied().find(|catalog| catalog.id.eq_ignore_ascii_case(&id)).unwrap_or_else(english);
+        if cfg!(target_arch = "wasm32") && NO_WEB_FONT.contains(&catalog.id) {
+            return Self(english());
+        }
+        Self(catalog)
     }
 
     /// The catalog this locale reads.
@@ -546,8 +512,7 @@ impl Locale {
     /// own, an id that is no command's and a language without the own entry are translated
     /// as any label is ([`Self::label`]).
     pub fn command<'a>(self, id: &str, label: &'a str) -> &'a str {
-        // `label` is the code's own English, SolidCraft's words
-        let english = english().written();
+        let english = english().messages();
         for key in [format!("cmd.{id}"), format!("cmd.{}", id.replace('.', "_"))] {
             if english.get(&key).is_some_and(|text| text == label) {
                 if let Some(text) = self.own(&key) {
@@ -638,6 +603,12 @@ pub struct ResolvedLabels {
 /// Shared controls can render supplied translations verbatim while retaining catalog messages.
 pub fn resolved_labels() -> ResolvedLabels {
     label_scope(true)
+}
+
+/// Whether this thread is in a [`resolved_labels`] scope, where [`tr_label`] and [`tr_command`]
+/// give their labels back unchanged: a cache of translated labels keys on it with [`language`].
+pub fn labels_resolved() -> bool {
+    RESOLVED_LABELS.with(Cell::get)
 }
 
 /// Restore catalog lookup for content embedded in a surface with pretranslated labels.
@@ -767,9 +738,10 @@ mod tests {
         Catalog::new("de", "Deutsch", r#"{"ui.cancel":"Abbrechen","ui.profile":"Profil","dialog.selected_count":"{count} ausgewählt"}"#);
     static JAPANESE: Catalog = Catalog::new("ja", "日本語", r#"{"document.save_changes":"{name} への変更を保存しますか？"}"#);
     static HEBREW: Catalog = Catalog::new("he", "עברית", r#"{"ui.cancel":"ביטול חלון"}"#);
+    static HINDI: Catalog = Catalog::new("hi", "हिन्दी", r#"{"ui.cancel":"रद्द करें"}"#);
     static CHINESE: Catalog = Catalog::new("zh", "中文", "{}");
     static CHINESE_TRADITIONAL: Catalog = Catalog::new("zh-TW", "繁體中文", "{}");
-    static LOCALES: &[&Catalog] = &[&ENGLISH, &GERMAN, &JAPANESE, &HEBREW, &CHINESE, &CHINESE_TRADITIONAL];
+    static LOCALES: &[&Catalog] = &[&ENGLISH, &GERMAN, &JAPANESE, &HEBREW, &HINDI, &CHINESE, &CHINESE_TRADITIONAL];
 
     fn installed() {
         install(LOCALES);
@@ -948,6 +920,11 @@ mod tests {
         assert!(is_supported("iw"));
         assert_eq!(Locale::for_language("iw").catalog().id, "he");
         assert_eq!(Locale::for_language("iw_IL").catalog().id, "en");
+        assert_eq!(match_system_tags_for(&tags(&["hi-IN"]), false), "hi");
+        assert_eq!(match_system_tags_for(&tags(&["hi"]), false), "hi");
+        assert_eq!(match_system_tags_for(&tags(&["hi-IN"]), true), "en", "web has no Devanagari font yet");
+        assert_eq!(match_system_tags_for(&tags(&["hi"]), true), "en", "web has no Devanagari font yet");
+        assert_eq!(match_system_tags_for(&tags(&["hi-IN", "de-DE"]), true), "de", "web falls through to the next supported tag");
     }
 
     #[test]
