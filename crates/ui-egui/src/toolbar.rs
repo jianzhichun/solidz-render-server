@@ -1221,19 +1221,30 @@ pub(crate) fn download_design(app: &mut SolveApp) {
 pub(crate) fn export(app: &mut SolveApp, ext: &str) {
     match ext {
         // MJCF is saved as the usual `.xml`, which alone does not name the format.
-        "mjcf" => export_as(app, "xml", Some("mjcf")),
+        "mjcf" => export_in(app, &["xml"], Some("mjcf")),
         // SDF asks whether gravity pulls on the links first, then for the model's folder
         // (`dialogs_sdf`). The model is the assembly as a simulator moves it: a link per placement
         // and the joints between them (`kinematics`), every copy of a sub-assembly with its own.
         "sdf" => crate::dialogs_sdf::open(app),
-        _ => export_as(app, ext, None),
+        _ => export_in(app, &[ext], None),
     }
 }
+
+/// The extensions `file.export` writes, the first one offered.
+pub(crate) const EXPORT_EXTENSIONS: &[&str] = &["step", "stp", "igs", "stl", "3mf", "obj", "glb", "usd", "usda", "usdc", "usdz"];
 
 /// Each format's own export command, started from its key, command search or the File menu,
 /// does what that File › Export item does: STEP, OBJ and URDF ask where to save, STL and 3MF
 /// open the mesh dialog with the format chosen. `false`: `id` is no such command.
 pub(crate) fn start_export(app: &mut SolveApp, id: &str) -> bool {
+    // Export itself (command search) asks where to save and in which format, as the browser's
+    // Export… does; run as it was, it only said that `path` is required.
+    if id == "file.export" {
+        if FileAction::Export("step").enabled(app) {
+            export_in(app, EXPORT_EXTENSIONS, None);
+        }
+        return true;
+    }
     if id == "file.export_urdf_options" {
         if FileAction::Export("urdf").enabled(app) {
             crate::dialogs_urdf::open(app);
@@ -1274,13 +1285,14 @@ pub(crate) fn with_export_writer(app: &SolveApp, name: &str, params: &mut Value)
 }
 
 /// Export to a file with extension `ext`, in `format` when the extension alone doesn't name it.
-fn export_as(app: &mut SolveApp, ext: &str, format: Option<&str>) {
+/// Export to a file with one of `exts` (the first offered).
+fn export_in(app: &mut SolveApp, exts: &[&str], format: Option<&str>) {
     let body = crate::export_name::first_body(app);
-    let name = format!("{}.{ext}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name));
+    let name = format!("{}.{}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name), exts[0]);
     let format = format.map(str::to_string);
     // OpenUSD: the extension chosen picks binary (`.usd`, `.usdc`), text (`.usda`) or a package
     // (`.usdz`).
-    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { std::slice::from_ref(&ext) };
+    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { exts };
     app.pick_save(&name, exts, move |app, path| {
         let Some(path) = path else { return };
         let mut params = json!({"path": path});
@@ -1312,11 +1324,11 @@ pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value) {
         app.messages.push(&text, false, crate::now_ms());
     }
     let shown = crate::display_user_path(path);
-    let mut line = if let Some(first) = warnings.first() {
-        tr!(language, "ui.exported_with_warnings", path = &shown, count = &warnings.len().to_string(), warning = &language.diagnostic(first))
-    } else {
-        format!("Exported {shown}")
-    };
+    let mut line = solidcraft_ui_text::format("ui.exported_to", &[("path", shown)]);
+    if let Some(first) = warnings.first() {
+        line.push_str(&format!(" with {} warning(s): {}", warnings.len(), crate::i18n::tr_diagnostic(first)));
+    }
+
     let skipped = listed("skipped");
     if !skipped.is_empty() {
         line.push_str(&tr!(language, "ui.exported_skipped", items = &skipped.join(", ")));
