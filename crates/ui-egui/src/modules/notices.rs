@@ -157,7 +157,7 @@ impl Notices {
                 } else {
                     if app.status_save_sc {
                         n.respond("save", message("document.save_as_sc"), primary, None);
-                    } else if *error && crate::issue_report::toast_offers_report(app) {
+                    } else if *error && crate::issue_report::toast_offers_report(app) && crate::brand::own_report_flow() {
                         n.respond("report", message("report.report_action"), None, None);
                     }
                     n.action("messages", message("messages.chip_hint"), ActionRef::Ui(UiAction::OpenPanel { panel: "messages".into() }), None, None);
