@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-render-server"
-version = "0.67.1"
+version = "0.68.0"
 dependencies = [
  "arboard",
  "egui",
