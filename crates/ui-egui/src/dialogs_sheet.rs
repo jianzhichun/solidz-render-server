@@ -1924,7 +1924,7 @@ fn export_flat_with_profile(app: &mut SolveApp, body: &str, dxf: Option<DxfExpor
     let name = format!("{}-{body}.{extension}", app.session.doc.name);
     let body = body.to_string();
     app.pick_save(&name, &[extension], move |app, path| {
-        let (message, error) = if let Some(path) = path {
+        let message = if let Some(path) = path {
             let mut params = json!({"body": body, "path": path});
             if let Some(options) = dxf {
                 params["units"] = json!(if options.units == 1 { "inches" } else { "mm" });
@@ -1943,23 +1943,21 @@ fn export_flat_with_profile(app: &mut SolveApp, body: &str, dxf: Option<DxfExpor
             match app.run(command, params) {
                 Ok(_) => {
                     let shown = crate::display_user_path(&path);
-                    app.set_localized_status(solidcraft_ui_text::format("ui.exported_to", &[("path", shown)]), false);
-                    (solidcraft_ui_text::format("ui.saved_to", &[("path", shown)]), false)
+                    app.set_localized_status(format!("Exported {shown}"), false);
+                    format!("Saved {shown}")
                 }
-                Err(e) => (crate::friendly_error(command, &e), true),
+                Err(e) => e,
             }
         } else {
-            (solidcraft_ui_text::tr("ui.export_cancelled").to_string(), false)
+            "Export cancelled".into()
         };
-        // As the status line has it: a host that delivers the file says where it went itself.
-        let message = app.shown_status(message, error);
         if let Some(d) = app.dialog.as_mut()
             && let Kind::Sheet(Sm::FlatPattern { status, .. }) = &mut d.kind
         {
-            *status = message;
+            *status = Some(message);
         }
     });
-    solidcraft_ui_text::tr("ui.choose_export_file").to_string()
+    "Choose an export file…".into()
 }
 
 // ---- commands ----

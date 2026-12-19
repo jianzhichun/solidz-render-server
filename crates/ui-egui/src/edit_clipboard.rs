@@ -61,8 +61,7 @@ pub fn body_is_cut(app: &SolveApp, name: &str) -> bool {
 
 /// Leave text for the system clipboard: this app's next frame writes it ([`flush`]).
 pub(crate) fn leave_text(app: &mut SolveApp, text: String) {
-    // "SolidCraft bodies: …" names the product a host named (`solidcraft_ui_text::branded`).
-    app.clipboard_text = Some(solidcraft_ui_text::branded(&text).into_owned());
+    app.clipboard_text = Some(text);
 }
 
 /// The selected sketch geometry of the active sketch.
@@ -837,6 +836,9 @@ const MIDDLE_PASTE_WINDOW: f64 = 0.3;
 pub fn handle(app: &mut SolveApp, ctx: &egui::Context) -> Vec<usize> {
     let release_id = egui::Id::unique("edit_clipboard_middle_release");
     let last_release = ctx.data(|d| d.get_temp::<f64>(release_id));
+    // Text highlighted in a menu or panel label is copied by egui itself from the Copy event,
+    // so a copy then must not be taken for a copy of the model (#32953).
+    let label_selected = ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection();
     let (copies, cuts, pastes, shift, pointer, release, escape_reset_at) = ctx.input_mut(|i| {
         let mut copies = 0;
         let mut cuts = 0;
@@ -861,6 +863,12 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context) -> Vec<usize> {
             last_release
         };
         let keep = |e: &egui::Event| match e {
+            egui::Event::Copy if label_selected => true,
+            egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. }
+                if label_selected && modifiers.command && !modifiers.shift && !modifiers.alt =>
+            {
+                true
+            }
             egui::Event::Copy | egui::Event::Cut => false,
             egui::Event::Paste(_) if !middle_navigation => false,
             egui::Event::Key { key: egui::Key::C | egui::Key::X, pressed: true, modifiers, .. }
@@ -875,6 +883,12 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context) -> Vec<usize> {
         let mut escape_reset_at = Vec::new();
         for e in &i.events {
             let handled = match e {
+                egui::Event::Copy if label_selected => false,
+                egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. }
+                    if label_selected && modifiers.command && !modifiers.shift && !modifiers.alt =>
+                {
+                    false
+                }
                 egui::Event::Copy => {
                     copies += 1;
                     true

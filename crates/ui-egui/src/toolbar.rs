@@ -698,7 +698,12 @@ impl FileAction {
             Self::Save => save(app),
             Self::SaveAs => save_as(app),
             Self::SaveAll => save_all(app),
-            Self::Undo => drop(app.run("edit.undo", json!({}))),
+            // While a spline is being placed, Undo takes its last point back first, as Ctrl+Z does.
+            Self::Undo => {
+                if !crate::tools::undo_spline_point(app) {
+                    drop(app.run("edit.undo", json!({})));
+                }
+            }
             Self::Redo => drop(app.run("edit.redo", json!({}))),
             Self::SaveJson => save_as_with_extension(app, "json"),
             Self::Revert => crate::documents::revert(app),
@@ -1230,30 +1235,19 @@ pub(crate) fn download_design(app: &mut SolveApp) {
 pub(crate) fn export(app: &mut SolveApp, ext: &str) {
     match ext {
         // MJCF is saved as the usual `.xml`, which alone does not name the format.
-        "mjcf" => export_in(app, &["xml"], Some("mjcf")),
+        "mjcf" => export_as(app, "xml", Some("mjcf")),
         // SDF asks whether gravity pulls on the links first, then for the model's folder
         // (`dialogs_sdf`). The model is the assembly as a simulator moves it: a link per placement
         // and the joints between them (`kinematics`), every copy of a sub-assembly with its own.
         "sdf" => crate::dialogs_sdf::open(app),
-        _ => export_in(app, &[ext], None),
+        _ => export_as(app, ext, None),
     }
 }
-
-/// The extensions `file.export` writes, the first one offered.
-pub(crate) const EXPORT_EXTENSIONS: &[&str] = &["step", "stp", "igs", "stl", "3mf", "obj", "glb", "usd", "usda", "usdc", "usdz"];
 
 /// Each format's own export command, started from its key, command search or the File menu,
 /// does what that File › Export item does: STEP, OBJ and URDF ask where to save, STL and 3MF
 /// open the mesh dialog with the format chosen. `false`: `id` is no such command.
 pub(crate) fn start_export(app: &mut SolveApp, id: &str) -> bool {
-    // Export itself (command search) asks where to save and in which format, as the browser's
-    // Export… does; run as it was, it only said that `path` is required.
-    if id == "file.export" {
-        if FileAction::Export("step").enabled(app) {
-            export_in(app, EXPORT_EXTENSIONS, None);
-        }
-        return true;
-    }
     if id == "file.export_urdf_options" {
         if FileAction::Export("urdf").enabled(app) {
             crate::dialogs_urdf::open(app);
@@ -1294,14 +1288,13 @@ pub(crate) fn with_export_writer(app: &SolveApp, name: &str, params: &mut Value)
 }
 
 /// Export to a file with extension `ext`, in `format` when the extension alone doesn't name it.
-/// Export to a file with one of `exts` (the first offered).
-fn export_in(app: &mut SolveApp, exts: &[&str], format: Option<&str>) {
+fn export_as(app: &mut SolveApp, ext: &str, format: Option<&str>) {
     let body = crate::export_name::first_body(app);
-    let name = format!("{}.{}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name), exts[0]);
+    let name = format!("{}.{ext}", crate::export_name::offered(app, body.as_deref(), &app.session.doc.name));
     let format = format.map(str::to_string);
     // OpenUSD: the extension chosen picks binary (`.usd`, `.usdc`), text (`.usda`) or a package
     // (`.usdz`).
-    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { exts };
+    let exts: &[&str] = if solidcraft_engine::io::is_usd_path(&name) { &solidcraft_engine::io::USD_EXTS } else { std::slice::from_ref(&ext) };
     app.pick_save(&name, exts, move |app, path| {
         let Some(path) = path else { return };
         let mut params = json!({"path": path});
@@ -1335,11 +1328,11 @@ pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value) {
         app.messages.push(&text, false, crate::now_ms());
     }
     let shown = crate::display_user_path(path);
-    let mut line = solidcraft_ui_text::format("ui.exported_to", &[("path", shown)]);
-    if let Some(first) = warnings.first() {
-        line.push_str(&format!(" with {} warning(s): {}", warnings.len(), crate::i18n::tr_diagnostic(first)));
-    }
-
+    let mut line = if let Some(first) = warnings.first() {
+        tr!(language, "ui.exported_with_warnings", path = &shown, count = &warnings.len().to_string(), warning = &language.diagnostic(first))
+    } else {
+        format!("Exported {shown}")
+    };
     let skipped = listed("skipped");
     if !skipped.is_empty() {
         line.push_str(&tr!(language, "ui.exported_skipped", items = &skipped.join(", ")));
@@ -3514,6 +3507,9 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     if crate::params_dialog::cancel_on_escape(app, ctx) {
+        return;
+    }
+    if crate::revision_dialog::cancel_on_escape(app, ctx) {
         return;
     }
     if crate::view_tiles::cancel_placement_on_escape(app, ctx) {
@@ -8680,7 +8676,8 @@ mod ribbon_label_tests {
                 for hovered in [false, true] {
                     let active = ribbon::tab_style(&t, crate::workspace::tab_accent(&t, tab), true, true, hovered);
                     let inactive = ribbon::tab_style(&t, crate::workspace::tab_accent(&t, tab), true, false, hovered);
-                    assert_eq!(active, ribbon::TabStyle { fill: accent.color, ink: accent.on_fill(&t), outline: Color32::TRANSPARENT });
+                    let (fill, ink) = accent.pill(&t);
+                    assert_eq!(active, ribbon::TabStyle { fill, ink, outline: Color32::TRANSPARENT });
                     assert_eq!(
                         inactive,
                         ribbon::TabStyle {

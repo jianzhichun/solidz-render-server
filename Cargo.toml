@@ -6,7 +6,7 @@ members = ["crates/*", "crates/kernel/services", "apps/*", "xtask"]
 exclude = ["solidcore", "vendor"]
 
 [workspace.package]
-version = "0.67.1"
+version = "0.68.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.98"
@@ -321,13 +321,6 @@ debug = "line-tables-only"
 debug-assertions = false
 overflow-checks = true
 incremental = false
-
-# The editing UI's lib test is the one target that needs more than the 12G build-host scope at
-# -j1: fewer codegen units keep a single rustc under it (12-06 OOM; the host's ceiling).
-[profile.ci.package."solidcraft-ui-egui"]
-codegen-units = 16
-debug = false
-opt-level = 1
 
 [profile.ci.package."*"]
 opt-level = 2
